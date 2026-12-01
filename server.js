@@ -881,7 +881,7 @@ async function calcularResultadoPuro(pagosOriginal, alumno, alumnoId, vencimient
         aportes[num].push({monto:montoEsta, fecha:fechaP});
         restante -= montoEsta;
         if (esParcialIncompleta) {
-          const disponibleSinCerrar = Math.max(0, precioBonifDe(num) - 1 - aportes[num].reduce((s,x)=>s+x.monto,0));
+          const disponibleSinCerrar = Math.max(0, precioBonifDe(num) - aportes[num].reduce((s,x)=>s+x.monto,0));
           const aAgregar = Math.min(disponibleSinCerrar, restante);
           aportes[num].push({monto:aAgregar, fecha:fechaP});
           restante -= aAgregar;
