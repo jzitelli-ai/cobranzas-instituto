@@ -1527,16 +1527,35 @@ async function aplicarPagoConSaldo(alumnoId, alumno, monto, fecha, origen, venci
 // mismo alumno + mismo monto + misma fecha exacta (día/mes/año), sin importar el formato en que
 // esté guardada la fecha del pago existente (dd/mm/yyyy, d/m/yyyy, yyyy-mm-dd, con hora).
 // Dos transferencias del mismo monto en el mismo mes pero en días distintos son pagos distintos.
-async function buscarPagoDuplicado(alumnoId, monto, fechaStr) {
+// Cuenta los pagos ya cargados que corresponden a la MISMA transferencia: mismo alumno, monto y día, y
+// que vengan del mismo CUIT (o de una carga manual, que puede ser esa misma transferencia). Una
+// transferencia de OTRO CUIT (otra persona que paga por el mismo alumno) es un pago distinto.
+async function contarPagosExistentes(alumnoId, monto, fechaStr, cuit) {
   const candidatos = await q('SELECT id,fecha,origen FROM pagos WHERE alumno_id=$1 AND monto=$2 AND medio != $3', [alumnoId, monto, 'Bonificación']);
-  if (!fechaStr) return candidatos[0] || null; // sin fecha en el archivo: comparar solo por monto
   const parse = f => {
     const s = normalizarFechaAR(String(f||'').split(' ')[0]);
     const p = s.split('/');
     return p.length === 3 ? [parseInt(p[0]), parseInt(p[1]), parseInt(p[2])].join('/') : '';
   };
-  const objetivo = parse(fechaStr);
-  return candidatos.find(c => parse(c.fecha) === objetivo) || null;
+  const objetivo = fechaStr ? parse(fechaStr) : null;
+  return candidatos.filter(c => {
+    if (objetivo && parse(c.fecha) !== objetivo) return false;
+    const m = String(c.origen||'').match(/CUIT\s*(\d+)/i);
+    if (m && cuit && normalizarCuit(m[1]) !== normalizarCuit(cuit)) return false;
+    return true;
+  });
+}
+// Dentro de un mismo archivo, la n-ésima transferencia idéntica es duplicada solo si ya había
+// n pagos iguales cargados ANTES de procesar el archivo. Así dos transferencias iguales el mismo día
+// (por ejemplo de dos CUIT distintos) entran las dos, y reimportar el archivo no duplica nada.
+function crearControlDuplicados() {
+  const base = {}, vistos = {};
+  return async function(alumnoId, monto, fechaStr, cuit) {
+    const key = [alumnoId, monto, fechaStr||'', cuit||''].join('|');
+    if (!(key in base)) { base[key] = await contarPagosExistentes(alumnoId, monto, fechaStr, cuit); vistos[key] = 0; }
+    const k = vistos[key]++;
+    return k < base[key].length ? base[key][k] : null;
+  };
 }
 
 // --- PREVIEW: analiza sin impactar ---
@@ -1553,6 +1572,7 @@ app.post('/api/banco/preview', async (req,res) => {
   if(!filas||!Array.isArray(filas)||filas.length===0) return res.json({ok:false,error:'No hay filas para procesar'});
   let nuevos=0, totalNuevo=0; 
   const duplicados=[],noEncontrados=[],sinCuit=[],nuevosDetalle=[];
+  const controlDup=crearControlDuplicados();
 
   for(const fila of filas){
     let cuit=normalizarCuit(fila[colCuit]); 
@@ -1592,7 +1612,7 @@ app.post('/api/banco/preview', async (req,res) => {
     }
 
     // Verificar si ya existe
-    const yaExiste=await buscarPagoDuplicado(alumno.id,monto,fechaStr);
+    const yaExiste=await controlDup(alumno.id,monto,fechaStr,cuit);
 
     if(yaExiste){
       duplicados.push({alumno:alumno.nombre,curso:alumno.curso,cuit,monto,fecha:fechaStr,pagoExistente:{id:yaExiste.id,fecha:yaExiste.fecha,origen:yaExiste.origen}});
@@ -1619,6 +1639,7 @@ app.post('/api/banco', async (req,res) => {
   const dia=new Date().getDate(), fecha=new Date().toLocaleDateString('es-AR');
   const vencimientosBanco = await getVencimientos();
   let aplicados=0; const duplicados=[],noEncontrados=[],sinCuit=[];
+  const controlDup=crearControlDuplicados();
   for(const fila of filas) {
     let cuit=normalizarCuit(fila[colCuit]);
     const descrip=fila['DESCRIP']||fila['descrip']||fila['DESCRIPCION']||fila['DETALLE']||'';
@@ -1666,7 +1687,7 @@ app.post('/api/banco', async (req,res) => {
         fechaDupStr = normalizarFechaAR(String(fechaRawDup).slice(0,10));
       }
     }
-    const yaExiste = await buscarPagoDuplicado(alumno.id, monto, fechaDupStr);
+    const yaExiste = await controlDup(alumno.id, monto, fechaDupStr, cuit);
     if (yaExiste) {
       let fr=fila['FECHA']||fila['fecha']||fila['Fecha']||'',fs='';
       if(typeof fr==='number'){const d=new Date(Math.round((fr-25569)*86400*1000));fs=normalizarFechaAR(d.toLocaleDateString('es-AR'));}
