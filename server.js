@@ -805,7 +805,17 @@ async function calcularResultadoPuro(pagosOriginal, alumno, alumnoId, vencimient
     const bn = parseInt(numStr);
     eventos.push({ _bonif:true, _n:bn, monto:bonificaciones[bn].monto, fecha:bonificaciones[bn].fecha, id:1e12+bn });
   }
-  eventos.sort((x,y) => parseFechaLocal(x.fecha) - parseFechaLocal(y.fecha) || x.id - y.id);
+  // Una bonificación que cubre la cuota ENTERA (perdón total) cierra esa cuota sin importar la fecha
+  // en que se cargó: la plata cobrada antes no era para esa cuota. Se aplica antes que los pagos.
+  const bonifTotal = new Set();
+  for (const numStr in bonificaciones) {
+    const bn = parseInt(numStr);
+    if (bonificaciones[bn].monto >= precioNormalDe(bn) - 1) bonifTotal.add(bn);
+  }
+  const eventosOrd = eventos.slice().sort((x,y) => parseFechaLocal(x.fecha) - parseFechaLocal(y.fecha) || x.id - y.id);
+  eventos.length = 0;
+  eventosOrd.filter(e => e._bonif && bonifTotal.has(e._n)).forEach(e => eventos.push(e));
+  eventosOrd.filter(e => !(e._bonif && bonifTotal.has(e._n))).forEach(e => eventos.push(e));
   function aplicarBonif(ev) {
     const n = ev._n, fechaB = normalizarFechaAR(String(ev.fecha).split(' ')[0]);
     const ya = aportes[n].reduce((s,x)=>s+x.monto,0);
