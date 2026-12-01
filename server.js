@@ -402,7 +402,18 @@ app.post('/api/vencimientos', async (req,res) => {
 app.post('/api/cursos', async (req,res) => { const r=await q('INSERT INTO cursos (nombre) VALUES ($1) RETURNING id',[req.body.nombre.trim().toUpperCase()]); res.json({ok:true,id:r[0].id}); });
 app.delete('/api/cursos/:id', async (req,res) => { await q('UPDATE cursos SET activo=FALSE WHERE id=$1',[req.params.id]); res.json({ok:true}); });
 
-app.get('/api/alumnos', async (req,res) => { res.json(await q('SELECT * FROM alumnos ORDER BY nombre')); });
+app.get('/api/alumnos', async (req,res) => {
+  // El precio que se muestra y se cobra es el de la vigencia que rige hoy (la misma tabla que usa
+  // la cuenta corriente), no una copia que pueda haber quedado desactualizada.
+  const alumnos = await q('SELECT * FROM alumnos ORDER BY nombre');
+  const v = await vigenciaActual();
+  if (v) {
+    const filas = await q('SELECT alumno_id,precio_normal,precio_bonificado FROM aranceles_precios WHERE arancel_id=$1', [v.id]);
+    const m = {}; filas.forEach(f => { m[f.alumno_id] = f; });
+    alumnos.forEach(a => { const f = m[a.id]; if (f) { a.precio_normal = f.precio_normal; a.precio_bonificado = f.precio_bonificado; } });
+  }
+  res.json(alumnos);
+});
 app.post('/api/alumnos', async (req,res) => {
   // Límite demo
   if (DEMO_MODE) {
@@ -423,12 +434,33 @@ app.post('/api/alumnos', async (req,res) => {
   }
   res.json({ok:true,id:r[0].id});
 });
+// Vigencia que rige hoy: la más reciente cuya fecha "desde" ya pasó.
+async function vigenciaActual() {
+  const hoy = new Date().toISOString().slice(0,10);
+  return await q1("SELECT id,desde FROM aranceles WHERE desde <= $1 ORDER BY desde DESC LIMIT 1", [hoy]);
+}
+
+// Mantiene alineados el precio "plano" del alumno y la fila de la vigencia que rige HOY
+// (aranceles_precios), que es la que usa la cuenta corriente. Sin esto, editar un alumno cambiaba
+// un valor y la cuenta corriente seguía leyendo el otro.
+async function sincronizarVigenciaActual(alumnoId, pn, pb) {
+  const hoy = new Date().toISOString().slice(0,10);
+  const v = await q1("SELECT id FROM aranceles WHERE desde <= $1 ORDER BY desde DESC LIMIT 1", [hoy]);
+  if (!v) return;
+  const ex = await q1('SELECT id FROM aranceles_precios WHERE arancel_id=$1 AND alumno_id=$2', [v.id, alumnoId]);
+  if (ex) await q('UPDATE aranceles_precios SET precio_normal=$1,precio_bonificado=$2 WHERE arancel_id=$3 AND alumno_id=$4', [pn, pb, v.id, alumnoId]);
+  else await q('INSERT INTO aranceles_precios (arancel_id,alumno_id,precio_normal,precio_bonificado) VALUES ($1,$2,$3,$4)', [v.id, alumnoId, pn, pb]);
+  _vigCache = null;
+}
+
 app.put('/api/alumnos/:id', async (req,res) => {
   const {nombre,curso,cuits,precio_normal,precio_bonificado,telefono}=req.body;
   const alumnoId=parseInt(req.params.id);
   const pb=parseFloat(precio_bonificado)||0;
   const pn=parseFloat(precio_normal)||0;
+  const previo = await q1('SELECT precio_normal,precio_bonificado FROM alumnos WHERE id=$1',[alumnoId]);
   await q('UPDATE alumnos SET nombre=$1,curso=$2,cuits=$3,precio_normal=$4,precio_bonificado=$5,telefono=$6 WHERE id=$7',[nombre.trim().toUpperCase(),curso,cuits||'',pn,pb,telefono||'',alumnoId]);
+  if (!previo || parseFloat(previo.precio_normal)!==pn || parseFloat(previo.precio_bonificado)!==pb) await sincronizarVigenciaActual(alumnoId, pn, pb);
   
   // Recalcular estado de cuotas según nuevo precio
   // Si monto_pagado >= precio_bonificado → pagada
@@ -2042,6 +2074,28 @@ app.post('/api/reimputar', async (req,res) => {
   res.json({ok:true});
 });
 
+// Auditoría: alumnos cuyo precio plano no coincide con la fila de la vigencia que rige hoy.
+// ?reparar=plano  -> deja la vigencia igual al precio del alumno
+// ?reparar=vigencia -> deja el precio del alumno igual a la vigencia
+app.get('/api/auditoria/precios', async (req,res) => {
+  const hoy = new Date().toISOString().slice(0,10);
+  const v = await q1("SELECT id,desde FROM aranceles WHERE desde <= $1 ORDER BY desde DESC LIMIT 1", [hoy]);
+  if (!v) return res.json({ok:false,error:'No hay vigencia vigente'});
+  const filas = await q(`SELECT a.id,a.nombre,a.precio_especial,a.precio_normal AS an,a.precio_bonificado AS ab,ap.precio_normal AS vn,ap.precio_bonificado AS vb
+    FROM alumnos a LEFT JOIN aranceles_precios ap ON ap.alumno_id=a.id AND ap.arancel_id=$1 WHERE a.activo=TRUE ORDER BY a.nombre`, [v.id]);
+  const dif = filas.filter(f => f.vn === null || parseFloat(f.an)!==parseFloat(f.vn) || parseFloat(f.ab)!==parseFloat(f.vb));
+  if (req.query.reparar) {
+    for (const f of dif) {
+      if (req.query.reparar==='vigencia' && f.vn!==null) await q('UPDATE alumnos SET precio_normal=$1,precio_bonificado=$2 WHERE id=$3',[f.vn,f.vb,f.id]);
+      else await sincronizarVigenciaActual(f.id, parseFloat(f.an)||0, parseFloat(f.ab)||0);
+    }
+    _vigCache = null;
+  }
+  res.json({ok:true, vigencia:v, total_activos:filas.length, con_diferencia:dif.length,
+    alumnos:dif.map(f=>({id:f.id,nombre:f.nombre,especial:f.precio_especial,alumno:[f.an,f.ab],vigencia:f.vn===null?null:[f.vn,f.vb]})),
+    reparado:req.query.reparar||null});
+});
+
 app.get('/api/aranceles', async (req,res) => { res.json(await q('SELECT * FROM aranceles ORDER BY desde DESC')); });
 app.post('/api/aranceles', async (req,res) => {
   const {desde,descripcion}=req.body;
@@ -2085,9 +2139,12 @@ app.post('/api/aranceles/:id/completar-faltantes', async (req,res) => {
 app.put('/api/aranceles/:id/precios', async (req,res) => {
   const {precios}=req.body; const hoy=new Date().toISOString().slice(0,10);
   const arancel=await q1('SELECT * FROM aranceles WHERE id=$1',[req.params.id]);
+  // Solo la vigencia que rige hoy actualiza el precio del alumno: editar una vigencia vieja no debe pisarlo.
+  const vAct=await vigenciaActual(); const esActual=!!(arancel&&vAct&&vAct.id===arancel.id);
+  _vigCache=null;
   for(const p of precios){
     await q('UPDATE aranceles_precios SET precio_normal=$1,precio_bonificado=$2 WHERE arancel_id=$3 AND alumno_id=$4',[p.precio_normal,p.precio_bonificado,req.params.id,p.alumno_id]);
-    if(arancel&&arancel.desde<=hoy) await q('UPDATE alumnos SET precio_normal=$1,precio_bonificado=$2 WHERE id=$3',[p.precio_normal,p.precio_bonificado,p.alumno_id]);
+    if(esActual) await q('UPDATE alumnos SET precio_normal=$1,precio_bonificado=$2 WHERE id=$3',[p.precio_normal,p.precio_bonificado,p.alumno_id]);
   }
   res.json({ok:true});
 });
@@ -2100,9 +2157,11 @@ app.put('/api/aranceles/:id/cursos', async (req,res) => {
   const arancel=await q1('SELECT * FROM aranceles WHERE id=$1',[req.params.id]);
   if(!arancel) return res.json({ok:false, error:'Vigencia no encontrada', idRecibido:req.params.id});
   await q('INSERT INTO aranceles_cursos (arancel_id,curso,precio_normal,precio_bonificado) VALUES ($1,$2,$3,$4) ON CONFLICT (arancel_id,curso) DO UPDATE SET precio_normal=$3,precio_bonificado=$4',[req.params.id,curso,precio_normal,precio_bonificado]);
+  const vActC=await vigenciaActual(); const esActualC=!!(vActC&&vActC.id===arancel.id);
+  _vigCache=null;
   const alumnos=await q('SELECT id FROM alumnos WHERE curso=$1 AND activo=TRUE AND (precio_especial=FALSE OR precio_especial IS NULL)',[curso]);
   for(const a of alumnos) {
-    await q('UPDATE alumnos SET precio_normal=$1,precio_bonificado=$2 WHERE id=$3',[precio_normal,precio_bonificado,a.id]);
+    if(esActualC) await q('UPDATE alumnos SET precio_normal=$1,precio_bonificado=$2 WHERE id=$3',[precio_normal,precio_bonificado,a.id]);
     await q('UPDATE aranceles_precios SET precio_normal=$1,precio_bonificado=$2 WHERE arancel_id=$3 AND alumno_id=$4',[precio_normal,precio_bonificado,req.params.id,a.id]);
     if(desde_cuota && desde_cuota!=='ninguna') {
       const desdeCuota=desde_cuota==='futuras'?(new Date().getMonth()+1):parseInt(desde_cuota);
@@ -2117,6 +2176,7 @@ app.put('/api/aranceles/:id/cursos', async (req,res) => {
 app.put('/api/alumnos/:id/precio-especial', async (req,res) => {
   const {precio_especial,precio_normal,precio_bonificado}=req.body;
   await q('UPDATE alumnos SET precio_especial=$1,precio_normal=$2,precio_bonificado=$3 WHERE id=$4',[precio_especial,precio_normal,precio_bonificado,req.params.id]);
+  await sincronizarVigenciaActual(parseInt(req.params.id), parseFloat(precio_normal)||0, parseFloat(precio_bonificado)||0);
   res.json({ok:true});
 });
 app.delete('/api/aranceles/:id', async (req,res) => {
