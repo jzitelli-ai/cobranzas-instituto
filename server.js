@@ -1776,6 +1776,8 @@ async function calcularFilaReporte(a, pagosAlumno, vencimientos, mesActual) {
   for (let n=1;n<=10;n++) {
     const r = R(n);
     const vencida = MESES_IDX[n-1] <= mesActual;
+    // Cuota 10 ganada: se muestra siempre como bonificada (aunque el motor la haya marcado cerrada sin plata)
+    if (n===10 && c10g && !(r.monto>0)) { estadoCuotas[n]='gratis'; continue; }
     if (!vencida) {
       // Mes que todavía no llegó: solo se muestra si ya está cerrada (pagada por adelantado)
       if (r.estado === 'pagada') {
