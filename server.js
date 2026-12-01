@@ -787,6 +787,17 @@ async function calcularResultadoPuro(pagosOriginal, alumno, alumnoId, vencimient
   }
   const aportes = {};
   for (let n=1;n<=10;n++) aportes[n] = [];
+  // Cuánto cubre un pago de esa fecha en la cuota n: si el pago llega EN FECHA, la cuota se cierra
+  // con el precio bonificado (no hace falta más que lo que falta para llegar a él); si llega
+  // fuera de fecha, hace falta llegar al precio normal. Así un pago en fecha nunca "rellena"
+  // de más una cuota que ya puede cerrar con descuento, y el resto pasa a la cuota siguiente.
+  function disponibleDe(num, fechaP) {
+    const ya = aportes[num].reduce((s,x)=>s+x.monto,0);
+    const yaT = aportes[num].filter(x=>esATiempoDe(num,x.fecha)).reduce((s,x)=>s+x.monto,0);
+    if (yaT >= precioBonifDe(num) - 1) return 0;
+    if (esATiempoDe(num, fechaP)) return Math.max(0, precioBonifDe(num) - yaT);
+    return Math.max(0, precioNormalDe(num) - ya);
+  }
   // Las bonificaciones NO son plata, pero sí cubren parte de la cuota en su fecha: se meten como
   // aporte "bonif" en orden cronológico, para que el pago siguiente no rellene ese hueco.
   const eventos = pagos.slice();
@@ -810,9 +821,7 @@ async function calcularResultadoPuro(pagosOriginal, alumno, alumnoId, vencimient
       const fechaP = normalizarFechaAR(String(pago.fecha).split(' ')[0]);
       let restante = montoTotal;
       for (let num=1; num<=10 && restante > 0.5; num++) {
-        const yaAsignadoATiempo = aportes[num].filter(x=>esATiempoDe(num,x.fecha)).reduce((s,x)=>s+x.monto,0);
-        const yaAsignado = aportes[num].reduce((s,x)=>s+x.monto,0);
-        const disponible = (yaAsignadoATiempo >= precioBonifDe(num) - 1) ? 0 : Math.max(0, precioNormalDe(num) - yaAsignado);
+        const disponible = disponibleDe(num, fechaP);
         const montoEsta = Math.min(disponible, restante);
         if (montoEsta > 0.5) aportes[num].push({monto:montoEsta, fecha:fechaP});
         restante -= montoEsta;
@@ -835,9 +844,7 @@ async function calcularResultadoPuro(pagosOriginal, alumno, alumnoId, vencimient
       if (cuotasEnConc.length === 0) {
         let restanteSC = montoTotal;
         for (let numSC=1; numSC<=10 && restanteSC > 0.5; numSC++) {
-          const yaAsignadoATiempoSC = aportes[numSC].filter(x=>esATiempoDe(numSC,x.fecha)).reduce((s,x)=>s+x.monto,0);
-          const yaAsignadoSC = aportes[numSC].reduce((s,x)=>s+x.monto,0);
-          const disponibleSC = (yaAsignadoATiempoSC >= precioBonifDe(numSC) - 1) ? 0 : Math.max(0, precioNormalDe(numSC) - yaAsignadoSC);
+          const disponibleSC = disponibleDe(numSC, fechaP);
           const montoEstaSC = Math.min(disponibleSC, restanteSC);
           if (montoEstaSC > 0.5) aportes[numSC].push({monto:montoEstaSC, fecha:fechaP});
           restanteSC -= montoEstaSC;
@@ -858,9 +865,7 @@ async function calcularResultadoPuro(pagosOriginal, alumno, alumnoId, vencimient
           montoEsta = Math.min(montoEsta, restante);
           if (montoEsta < restante) esParcialIncompleta = true;
         } else {
-          const yaAsignadoATiempo = aportes[num].filter(x=>esATiempoDe(num,x.fecha)).reduce((s,x)=>s+x.monto,0);
-          const yaAsignado = aportes[num].reduce((s,x)=>s+x.monto,0);
-          const disponible = (yaAsignadoATiempo >= precioBonifDe(num) - 1) ? 0 : Math.max(0, precioNormalDe(num) - yaAsignado);
+          const disponible = disponibleDe(num, fechaP);
           montoEsta = Math.min(disponible, restante);
         }
         aportes[num].push({monto:montoEsta, fecha:fechaP});
@@ -875,9 +880,7 @@ async function calcularResultadoPuro(pagosOriginal, alumno, alumnoId, vencimient
       if (restante > 0.5) {
         const ultima = cuotasEnConc[cuotasEnConc.length-1];
         for (let numSig=ultima+1; numSig<=10 && restante > 0.5; numSig++) {
-          const yaAsignadoATiempoSig = aportes[numSig].filter(x=>esATiempoDe(numSig,x.fecha)).reduce((s,x)=>s+x.monto,0);
-          const yaAsignadoSig = aportes[numSig].reduce((s,x)=>s+x.monto,0);
-          const disponibleSig = (yaAsignadoATiempoSig >= precioBonifDe(numSig) - 1) ? 0 : Math.max(0, precioNormalDe(numSig) - yaAsignadoSig);
+          const disponibleSig = disponibleDe(numSig, fechaP);
           const montoEstaSig = Math.min(disponibleSig, restante);
           if (montoEstaSig > 0.5) aportes[numSig].push({monto:montoEstaSig, fecha:fechaP});
           restante -= montoEstaSig;
