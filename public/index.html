@@ -2420,7 +2420,7 @@ async function guardarVencimientos(){
     vencimientos.push(p[2]+'/'+p[1]+'/'+p[0]);
   }
   var r=await api('POST','/api/vencimientos',{vencimientos});
-  if(r&&r.ok){toast('Fechas guardadas','s');}
+  if(r&&r.ok){_vencimientosFrontend=null;toast('Fechas guardadas','s');}
   else{toast('Error al guardar','e');}
 }
 
