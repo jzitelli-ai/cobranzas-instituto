@@ -2966,7 +2966,7 @@ async function abrirDetalleAlumno(id){
       var yaT = aportes[num].filter(function(x){return esATiempoDeFrontend(num,x.fecha);}).reduce(function(s,x){return s+x.monto;},0);
       if (yaT >= precioBonifDeCC(num) - 1) return 0;
       if (esATiempoDeFrontend(num, fechaP)) return Math.max(0, precioBonifDeCC(num) - yaT);
-      return Math.max(0, precioNormalDeCC(num) - ya);
+      return Math.max(0, (MESES_TODO_EL_MES.indexOf(num) >= 0 ? precioBonifDeCC(num) : precioNormalDeCC(num)) - ya);
     }
 
     // Pagos de tipo "Bonificación" (perdón de cuota) no son plata real que compita por
