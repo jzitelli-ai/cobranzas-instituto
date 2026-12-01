@@ -796,7 +796,7 @@ async function calcularResultadoPuro(pagosOriginal, alumno, alumnoId, vencimient
     const yaT = aportes[num].filter(x=>esATiempoDe(num,x.fecha)).reduce((s,x)=>s+x.monto,0);
     if (yaT >= precioBonifDe(num) - 1) return 0;
     if (esATiempoDe(num, fechaP)) return Math.max(0, precioBonifDe(num) - yaT);
-    return Math.max(0, precioNormalDe(num) - ya);
+    return Math.max(0, (MESES_TODO_EL_MES.includes(num) ? precioBonifDe(num) : precioNormalDe(num)) - ya);
   }
   // Las bonificaciones NO son plata, pero sí cubren parte de la cuota en su fecha: se meten como
   // aporte "bonif" en orden cronológico, para que el pago siguiente no rellene ese hueco.
