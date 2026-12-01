@@ -3081,7 +3081,7 @@ async function abrirDetalleAlumno(id){
           // No debe pasar de largo a la cuota siguiente: el texto dice que ÉSTA sigue
           // debiendo, así que el resto del pago se queda acá — sin pasarse del bonificado.
           var asignadoAhora = aportes[num2].reduce(function(s,x){return s+x.monto;},0);
-          var disponibleSinCerrar = Math.max(0, precioBonifDeCC(num2) - 1 - asignadoAhora);
+          var disponibleSinCerrar = Math.max(0, precioBonifDeCC(num2) - asignadoAhora);
           var aAgregar = Math.min(disponibleSinCerrar, restante);
           aportes[num2].push({monto:aAgregar, fecha:fechaP, origen:origen, pid:p.id});
           restante -= aAgregar;
