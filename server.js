@@ -1781,7 +1781,9 @@ async function calcularFilaReporte(a, pagosAlumno, vencimientos, mesActual) {
     c10g = true;
     for (let n=1;n<=9;n++) {
       const r = R(n);
-      if (r.estado !== 'pagada' || !(MESES_TODO_EL_MES.includes(n) || r.monto <= ppf(vencDe(n)).precio_bonificado + 1)) { c10g = false; break; }
+      // Una cuota cerrada por bonificación total (perdón) no cuenta en contra: no fue un pago fuera de fecha.
+      const cerradaPorBonif = (r.bonif||0) > 0 && (r.bonif||0) >= r.monto - 1;
+      if (r.estado !== 'pagada' || !(cerradaPorBonif || MESES_TODO_EL_MES.includes(n) || r.monto <= ppf(vencDe(n)).precio_bonificado + 1)) { c10g = false; break; }
     }
   }
 
@@ -1919,7 +1921,8 @@ async function candidatosCuota10(alumnos, mapPagos, vencimientos) {
     const ppf = await getPreciosPorFecha(a.id, a);
     let ok = true;
     for (let n=1;n<=8;n++) {
-      if (r[n].estado !== 'pagada' || !(MESES_TODO_EL_MES.includes(n) || r[n].monto <= ppf(vencimientos[n-1]).precio_bonificado + 1)) { ok = false; break; }
+      const cerradaPorBonif = (r[n].bonif||0) > 0 && (r[n].bonif||0) >= r[n].monto - 1;
+      if (r[n].estado !== 'pagada' || !(cerradaPorBonif || MESES_TODO_EL_MES.includes(n) || r[n].monto <= ppf(vencimientos[n-1]).precio_bonificado + 1)) { ok = false; break; }
     }
     if (!ok) continue;
     const precio9 = ppf(vencimientos[8]).precio_bonificado;
