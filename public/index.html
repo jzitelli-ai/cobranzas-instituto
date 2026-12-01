@@ -2995,6 +2995,10 @@ async function abrirDetalleAlumno(id){
       eventosCC.push({_bonif:true, _n:parseInt(k), monto:bonificacionesCC[k].monto, fecha:bonificacionesCC[k].fecha, id:1e12+parseInt(k)});
     });
     eventosCC.sort(function(x,y){ return parseFechaCC(x.fecha) - parseFechaCC(y.fecha) || (x.id||0) - (y.id||0); });
+    // Una bonificación que cubre la cuota ENTERA (perdón total) cierra esa cuota sin importar la fecha
+    // en que se cargó: se aplica antes que los pagos. Igual que el servidor.
+    var _bt = eventosCC.filter(function(e){ return e._bonif && e.monto >= precioNormalDeCC(e._n) - 1; });
+    eventosCC = _bt.concat(eventosCC.filter(function(e){ return _bt.indexOf(e) < 0; }));
 
     eventosCC.forEach(function(p) {
       if (p._bonif) {
