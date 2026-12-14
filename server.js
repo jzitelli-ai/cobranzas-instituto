@@ -263,7 +263,7 @@ async function migrarIdentidad() {
 }
 
 // ───────── Apertura de un año nuevo ─────────
-async function abrirAnio(anio, origen) {
+async function abrirAnio(anio, origen, copiarAlumnos = true) {
   anio = parseInt(anio); origen = parseInt(origen);
   if (!anio || anio < 2000 || anio > 2100) throw new Error('Año inválido');
   if (aniosConocidos.has(anio)) throw new Error('El año ' + anio + ' ya está abierto');
@@ -283,7 +283,9 @@ async function abrirAnio(anio, origen) {
       (arOrigen ? `COALESCE(ap.precio_normal,a.precio_normal),COALESCE(ap.precio_bonificado,a.precio_bonificado)` : `a.precio_normal,a.precio_bonificado`) +
       `,TRUE,a.telefono,a.precio_especial,0,'fecha'`;
     const join = arOrigen ? `LEFT JOIN ${src}.aranceles_precios ap ON ap.alumno_id=a.id AND ap.arancel_id=${parseInt(arOrigen.id)}` : '';
-    const rAl = await client.query(`INSERT INTO ${dst}.alumnos (${cols}) SELECT ${sel} FROM ${src}.alumnos a ${join} WHERE a.activo=TRUE ORDER BY a.id`);
+    const rAl = copiarAlumnos
+      ? await client.query(`INSERT INTO ${dst}.alumnos (${cols}) SELECT ${sel} FROM ${src}.alumnos a ${join} WHERE a.activo=TRUE ORDER BY a.id`)
+      : { rowCount: 0 };
     const ar = (await client.query(`INSERT INTO ${dst}.aranceles (desde,descripcion,creado) VALUES ($1,$2,$3) RETURNING id`, [anio + '-03-01', 'Inicio ' + anio, new Date().toISOString()])).rows[0];
     await client.query(`INSERT INTO ${dst}.aranceles_precios (arancel_id,alumno_id,precio_normal,precio_bonificado) SELECT $1,id,precio_normal,precio_bonificado FROM ${dst}.alumnos`, [ar.id]);
     if (arOrigen) await client.query(`INSERT INTO ${dst}.aranceles_cursos (arancel_id,curso,precio_normal,precio_bonificado) SELECT $1,curso,precio_normal,precio_bonificado FROM ${src}.aranceles_cursos WHERE arancel_id=$2`, [ar.id, arOrigen.id]);
@@ -312,8 +314,25 @@ app.get('/api/anios', async (req, res) => {
   res.json({ ok: true, anios: filas, actual: ANIO(), defecto: _anioDefault });
 });
 app.post('/api/anios/abrir', async (req, res) => {
-  try { res.json({ ok: true, ...(await abrirAnio(req.body.anio, req.body.origen)) }); }
+  try { res.json({ ok: true, ...(await abrirAnio(req.body.anio, req.body.origen, req.body.copiarAlumnos !== false)) }); }
   catch (e) { res.json({ ok: false, error: e.message }); }
+});
+// Busca, en los OTROS años, alumnos que parezcan el mismo (mismo DNI, o mismo apellido y nombre).
+const _norm = t => String(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim();
+app.get('/api/alumnos/previos', async (req, res) => {
+  const doc = String(req.query.documento||'').replace(/\D/g,'');
+  const ap = _norm(req.query.apellidos), no = _norm(req.query.nombres);
+  const actual = ANIO();
+  const out = [];
+  for (const a of [...aniosConocidos].filter(x => x !== actual).sort((x,y) => y - x)) {
+    const filas = await enAnio(a, () => q("SELECT id,nombre,apellidos,nombres,documento,curso,cuits,telefono,persona_id,activo FROM alumnos"));
+    for (const f of filas) {
+      const porDoc = doc && String(f.documento||'').replace(/\D/g,'') === doc;
+      const porNombre = ap && _norm(f.apellidos) === ap && _norm(f.nombres) === no;
+      if (porDoc || porNombre) out.push({ anio: a, id: f.id, nombre: f.nombre, documento: f.documento||'', curso: f.curso, cuits: f.cuits||'', telefono: f.telefono||'', persona_id: f.persona_id, activo: f.activo, coincide: porDoc ? 'DNI' : 'nombre' });
+    }
+  }
+  res.json({ ok: true, previos: out.slice(0, 5) });
 });
 app.post('/api/anios/defecto', async (req, res) => {
   const a = parseInt(req.body.anio);
@@ -611,11 +630,11 @@ app.post('/api/alumnos', async (req,res) => {
       return res.json({ ok: false, error: `Versión demo limitada a ${DEMO_MAX_ALUMNOS} alumnos` });
     }
   }
-  const {nombre:nombreIn,apellidos:apIn,nombres:noIn,documento,curso,cuits,precio_normal,precio_bonificado,telefono}=req.body;
+  const {nombre:nombreIn,apellidos:apIn,nombres:noIn,documento,curso,cuits,precio_normal,precio_bonificado,telefono,persona_id:personaIn}=req.body;
   const sp=(apIn!==undefined&&String(apIn).trim())?{apellidos:String(apIn).trim().toUpperCase(),nombres:String(noIn||'').trim().toUpperCase()}:splitNombre(nombreIn);
   const nombre=(apIn!==undefined&&String(apIn).trim())?componerNombre(sp.apellidos,sp.nombres):String(nombreIn||'');
   const r=await q('INSERT INTO alumnos (nombre,apellidos,nombres,documento,curso,cuits,precio_normal,precio_bonificado,telefono,nombre_revisado) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',[nombre.trim().toUpperCase(),sp.apellidos,sp.nombres,String(documento||'').replace(/\D/g,''),curso,cuits||'',precio_normal||0,precio_bonificado||0,telefono||'',apIn!==undefined]);
-  await q('UPDATE alumnos SET persona_id=id WHERE id=$1',[r[0].id]);
+  await q('UPDATE alumnos SET persona_id=COALESCE($2,id) WHERE id=$1',[r[0].id, parseInt(personaIn)||null]);
   await generarCuotas(r[0].id);
   // Agregarlo también a la vigencia de precios más reciente, si existe — si no, un alumno
   // nuevo queda invisible en "Tabla de precios vigente" hasta que se cree la próxima vigencia.
