@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Cobranzas Instituto 2026</title>
+<title>Cobranzas Instituto</title>
 <style>
 :root{--p:#185FA5;--pl:#E6F1FB;--pd:#0C447C;--s:#3B6D11;--sl:#EAF3DE;--w:#BA7517;--wl:#FAEEDA;--d:#A32D2D;--dl:#FCEBEB;--gl:#F1EFE8;--b:rgba(0,0,0,0.11);--bg:#f5f4f1;--c:#fff;--t:#2C2C2A;--m:#888780;--r:10px;--rs:6px}
 *{box-sizing:border-box;margin:0;padding:0}
@@ -138,6 +138,13 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
 <div id="demo-banner" style="display:none;background:#FF9800;color:#fff;text-align:center;padding:8px;font-size:13px;font-weight:600;position:fixed;top:0;left:0;right:0;z-index:8000">
   🎯 VERSIÓN DEMO — Máximo 5 alumnos · Para la versión completa contactanos
 </div>
+<div id="anio-screen" style="display:none;position:fixed;inset:0;background:var(--bg);z-index:9998;align-items:center;justify-content:center">
+  <div class="card" style="max-width:380px;width:92%;padding:28px;text-align:center">
+    <div style="font-size:18px;font-weight:700;margin-bottom:4px">Cobranzas Instituto</div>
+    <div style="font-size:13px;color:var(--m);margin-bottom:18px">¿Sobre qué año querés trabajar?</div>
+    <div id="anio-opciones" style="display:flex;flex-direction:column;gap:8px"></div>
+  </div>
+</div>
 <div id="login-screen" style="display:none;position:fixed;inset:0;background:var(--bg);z-index:9999;display:flex;align-items:center;justify-content:center">
   <div style="width:360px;background:#fff;border-radius:16px;padding:32px;box-shadow:0 8px 32px rgba(0,0,0,.12);text-align:center">
     <div style="margin-bottom:16px">
@@ -173,7 +180,9 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
 </div>
 <div class="app">
 <aside class="sidebar">
-  <div class="slogo"><h1>Cobranzas<br>Instituto 2026</h1><p>Sistema de gestion</p></div>
+  <div class="slogo"><h1>Cobranzas<br>Instituto <span id="lbl-anio"></span></h1><p>Sistema de gestion</p>
+    <button id="btn-anio" onclick="cambiarAnio()" title="Elegir otro año de trabajo" style="margin-top:8px;width:100%;background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:5px 8px;font-size:11.5px;cursor:pointer">Año <b id="btn-anio-n"></b> · cambiar</button></div>
+  <div id="aviso-anio" style="display:none;margin:8px 10px 0;padding:6px 8px;border-radius:6px;font-size:10.5px;line-height:1.35"></div>
   <nav class="snav">
     <div class="ssep">Principal</div>
     <button class="ni active" onclick="nav('dashboard')">
@@ -287,7 +296,7 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
               </div>
               <div id="cob-extra" style="display:none;margin-top:8px;padding:10px;background:var(--gl);border-radius:var(--rs)">
                 <div class="r2">
-                  <div class="fg"><label>Concepto</label><input type="text" id="extra-conc" placeholder="Matricula 2026"></div>
+                  <div class="fg"><label>Concepto</label><input type="text" id="extra-conc" placeholder="Matricula"></div>
                   <div class="fg"><label>Monto ($)</label><input type="number" id="extra-monto" placeholder="0" oninput="actualizarTotal()"></div>
                 </div>
               </div>
@@ -490,16 +499,7 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
             <label>Mes</label>
             <select id="rm-mes" onchange="rmCambioFiltro()" style="font-size:13px">
               <option value="">-- Elegir mes --</option>
-              <option value="3/2026">Marzo 2026</option>
-              <option value="4/2026">Abril 2026</option>
-              <option value="5/2026">Mayo 2026</option>
-              <option value="6/2026">Junio 2026</option>
-              <option value="7/2026">Julio 2026</option>
-              <option value="8/2026">Agosto 2026</option>
-              <option value="9/2026">Septiembre 2026</option>
-              <option value="10/2026">Octubre 2026</option>
-              <option value="11/2026">Noviembre 2026</option>
-              <option value="12/2026">Diciembre 2026</option>
+              <!-- los meses se arman según el año elegido -->
             </select>
           </div>
           <div style="display:flex;align-items:center;padding-bottom:4px;color:var(--m);font-size:12px">— o —</div>
@@ -546,16 +546,40 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
           <div class="ctitle">Alumnos que pueden ganar la cuota 10 gratis</div>
           <div class="tbar-r">
             <button class="btn bob" onclick="cargarCuota10()" style="font-size:11px">↺ Actualizar</button>
-            <a class="btn bob" href="/api/reporte/bonificacion-ultima-cuota" style="font-size:11px;text-decoration:none">Exportar Excel</a>
+            <a class="btn bob" href="/api/reporte/bonificacion-ultima-cuota" onclick="this.href='/api/reporte/bonificacion-ultima-cuota?anio='+_anio" style="font-size:11px;text-decoration:none">Exportar Excel</a>
           </div>
         </div>
         <div style="padding:10px 16px;font-size:12px;color:var(--m);border-bottom:1px solid var(--b)">Alumnos con las cuotas 1 a 8 pagadas con descuento. Si pagan la cuota 9 con descuento antes de su vencimiento, la cuota 10 queda bonificada.</div>
+        <div style="padding:12px 16px;border-bottom:1px solid var(--b);display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <label style="font-size:12px;font-weight:600;margin:0;text-transform:none;letter-spacing:0">Cuota 10 en el año <span class="lbl-anio-n"></span>:</label>
+          <select id="c10-modo" onchange="guardarModoCuota10()" style="padding:6px 10px;border:1px solid var(--b);border-radius:var(--rs);font-size:12.5px">
+            <option value="1">Se bonifica (gratis si pagó las 9 anteriores a término)</option>
+            <option value="0">No se bonifica (se cobra normalmente)</option>
+          </select>
+          <span id="c10-modo-msg" style="font-size:11px;color:var(--m)"></span>
+        </div>
         <div id="c10-resumen" style="padding:12px 16px;border-bottom:1px solid var(--b);display:flex;gap:10px;flex-wrap:wrap"></div>
         <div id="c10-tabla" style="padding:16px"></div>
       </div>
     </div>
 
     <!-- ADMINISTRACIÓN -->
+    <div id="s-normalizar" class="section">
+      <div class="card">
+        <div class="tbar">
+          <div class="ctitle">Apellido, nombre y DNI — año <span class="lbl-anio-n"></span></div>
+          <div class="tbar-r">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin:0 10px 0 0;text-transform:none;font-weight:500;letter-spacing:0"><input type="checkbox" id="norm-solo-pend" checked onchange="renderNormalizacion()"> Solo pendientes de revisar</label>
+            <button class="btn bob" onclick="nav('admin')" style="font-size:11px">← Volver al panel</button>
+            <button class="btn bpb" onclick="guardarNormalizacion()" style="font-size:11px">Guardar los cambios</button>
+          </div>
+        </div>
+        <div class="alert ai" style="font-size:11px;margin:12px 16px">El sistema propuso la separación entre apellido y nombre. Revisala y corregila donde haga falta (para apellidos compuestos, por ejemplo), y cargá el DNI. Solo se guardan las filas que cambies. El nombre original queda guardado y no se pierde.</div>
+        <div id="norm-resumen" style="padding:0 16px 8px;font-size:12px;color:var(--m)"></div>
+        <div style="overflow-x:auto;padding:0 16px 16px"><table id="norm-tabla"></table></div>
+      </div>
+    </div>
+
     <div id="s-admin" class="section">
       <div class="card">
         <div class="tbar">
@@ -566,6 +590,21 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
           </div>
         </div>
         <div id="admin-stats" style="padding:16px"></div>
+        <div style="padding:0 16px 16px">
+          <div style="font-weight:700;font-size:13px;color:var(--m);text-transform:uppercase;letter-spacing:.04em;margin-bottom:12px;padding-top:8px;border-top:1px solid var(--b)">Años de trabajo</div>
+          <div class="alert ai" style="font-size:11px;margin-bottom:12px">Cada año tiene sus propios alumnos, cuotas, pagos y aranceles. Al abrir un año nuevo se copian los alumnos activos del año de origen con sus precios; las deudas y saldos a favor no se arrastran. Después revisá los precios y las fechas de vencimiento del año nuevo.</div>
+          <div id="anios-lista" style="margin-bottom:12px"></div>
+          <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+            <div class="fg" style="margin:0"><label>Año nuevo</label><input type="number" id="anio-nuevo" style="width:110px" placeholder="2027"></div>
+            <div class="fg" style="margin:0"><label>Copiar alumnos de</label><select id="anio-origen" style="width:110px"></select></div>
+            <button class="btn bpb" onclick="abrirAnioNuevo()" style="font-size:12px">Abrir año</button>
+          </div>
+        </div>
+        <div style="padding:0 16px 16px">
+          <div style="font-weight:700;font-size:13px;color:var(--m);text-transform:uppercase;letter-spacing:.04em;margin-bottom:12px;padding-top:8px;border-top:1px solid var(--b)">Apellido, nombre y DNI</div>
+          <div id="norm-resumen-admin" style="font-size:12px;color:var(--m);margin-bottom:10px"></div>
+          <button class="btn bob" onclick="nav('normalizar')" style="font-size:12px">Revisar apellido, nombre y DNI de los alumnos</button>
+        </div>
         <div style="padding:0 16px 16px">
           <div style="font-weight:700;font-size:13px;color:var(--m);text-transform:uppercase;letter-spacing:.04em;margin-bottom:12px;padding-top:8px;border-top:1px solid var(--b)">Tabla de aranceles</div>
           <div class="alert ai" style="font-size:11px;margin-bottom:12px">El precio bonificado se aplica según las fechas de vencimiento configuradas por cuota.</div>
@@ -687,7 +726,12 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
   <div class="modal">
     <div class="modal-title">Nuevo alumno</div>
     <div class="r2">
-      <div class="fg" style="grid-column:1/-1"><label>Nombre y apellido</label><input type="text" id="ma-nombre" placeholder="APELLIDO NOMBRE"></div>
+      <div class="fg"><label>Apellido</label><input type="text" id="ma-apellidos" placeholder="PEREZ GOMEZ"></div>
+      <div class="fg"><label>Nombre</label><input type="text" id="ma-nombres" placeholder="ANA MARIA"></div>
+    </div>
+    <div class="r2">
+      <div class="fg"><label>Documento (DNI)</label><input type="text" id="ma-doc" inputmode="numeric" placeholder="40123456"></div>
+      <div class="fg"></div>
     </div>
     <div class="r2">
       <div class="fg"><label>Curso</label><select id="ma-curso" onchange="autocompletarPrecioCurso()"></select></div>
@@ -710,7 +754,12 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
   <div class="modal">
     <div class="modal-title">Editar alumno</div>
     <div class="r2">
-      <div class="fg" style="grid-column:1/-1"><label>Nombre y apellido</label><input type="text" id="ea-nombre"></div>
+      <div class="fg"><label>Apellido</label><input type="text" id="ea-apellidos"></div>
+      <div class="fg"><label>Nombre</label><input type="text" id="ea-nombres"></div>
+    </div>
+    <div class="r2">
+      <div class="fg"><label>Documento (DNI)</label><input type="text" id="ea-doc" inputmode="numeric"></div>
+      <div class="fg"></div>
     </div>
     <div class="r2">
       <div class="fg"><label>Curso</label><select id="ea-curso"></select></div>
@@ -979,10 +1028,48 @@ var _alumnos=[],_cursos=[],_pagos=[],_reporte=[];
 var alumnoActual=null,bancoData=null;
 
 // API calls al servidor Node.js
+// ───── Año de trabajo ─────
+var _anio = parseInt(sessionStorage.getItem('anio')||'',10)||null;
+var _aniosDisp = [];
+var MESES_NOM = ['Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+// Mes (0-11) "actual" respecto del año que se está viendo (un año cerrado está vencido entero).
+function mesDelAnioF(){ var h=new Date(),y=h.getFullYear(); return (_anio&&_anio<y)?11:((_anio&&_anio>y)?-1:h.getMonth()); }
+function aplicarAnio(){
+  document.getElementById('lbl-anio').textContent=_anio;
+  document.getElementById('btn-anio-n').textContent=_anio;
+  document.title='Cobranzas Instituto '+_anio;
+  var hoyY=new Date().getFullYear(), av=document.getElementById('aviso-anio');
+  if(_anio<hoyY){av.style.display='block';av.style.background='rgba(255,193,7,.18)';av.style.color='#ffe08a';av.innerHTML='Estás viendo un año anterior ('+_anio+'). Los cambios que hagas quedan en ese año.';}
+  else if(_anio>hoyY){av.style.display='block';av.style.background='rgba(80,160,255,.18)';av.style.color='#bcdcff';av.innerHTML='Año '+_anio+' todavía no empezó. Es el año de preparación.';}
+  else av.style.display='none';
+  var sel=document.getElementById('rm-mes');
+  if(sel){var v=sel.value;sel.innerHTML='<option value="">-- Elegir mes --</option>'+MESES_NOM.map(function(m,i){return '<option value="'+(i+3)+'/'+_anio+'">'+m+' '+_anio+'</option>';}).join('');}
+}
+async function iniciarSistema(){
+  try{
+    var r=await (await fetch('/api/anios')).json();
+    _aniosDisp=(r.anios||[]).map(function(a){return a.anio;});
+    if(_anio && _aniosDisp.indexOf(_anio)>=0){aplicarAnio();return init();}
+    var ultimo=parseInt(localStorage.getItem('anio_ultimo')||'',10)||r.defecto;
+    var cont=document.getElementById('anio-opciones');
+    cont.innerHTML=_aniosDisp.slice().sort(function(a,b){return b-a;}).map(function(a){
+      return '<button class="btn '+(a===ultimo?'bpb':'bob')+'" style="justify-content:center;padding:12px;font-size:15px" onclick="seleccionarAnio('+a+')">'+a+(a===ultimo?' · último usado':'')+'</button>';
+    }).join('');
+    document.getElementById('anio-screen').style.display='flex';
+  }catch(e){ _anio=null; aplicarAnio(); init(); }
+}
+function seleccionarAnio(a){
+  _anio=a;sessionStorage.setItem('anio',String(a));localStorage.setItem('anio_ultimo',String(a));
+  document.getElementById('anio-screen').style.display='none';
+  aplicarAnio();init();
+}
+function cambiarAnio(){ sessionStorage.removeItem('anio'); location.reload(); }
+
 async function api(method,url,body){
   showSpinner('Procesando...');
   try{
     var opts={method:method,headers:{'Content-Type':'application/json'}};
+    if(_anio) opts.headers['X-Anio']=String(_anio);
     if(body) opts.body=JSON.stringify(body);
     var r=await fetch(url,opts);
     var data=await r.json();
@@ -1007,6 +1094,7 @@ async function init(){
       document.getElementById('demo-banner').style.display = 'block';
       document.querySelector('.main') && (document.querySelector('.main').style.marginTop = '36px');
     }
+    var c10cfg=await api('GET','/api/cuota10-config'); _cuota10Activa=!c10cfg||c10cfg.activa!==false;
     _cursos=await api('GET','/api/cursos');
     _alumnos=await api('GET','/api/alumnos');
     _pagos=await api('GET','/api/pagos');
@@ -1029,7 +1117,7 @@ function poblarSelects(){
   });
 }
 
-var TITULOS={dashboard:'Resumen',alumnos:'Alumnos',cobro:'Cobro manual',banco:'Importar banco',historial:'Historial de pagos',reporte:'Reporte de deuda',cursos:'Gestion de cursos',aranceles:'Tabla de aranceles','reporte-medios':'Reporte por medio de pago','saldos-pendientes':'Saldos sin imputar',cuota10:'Cuota 10 gratis',admin:'Administración'};
+var TITULOS={dashboard:'Resumen',alumnos:'Alumnos',cobro:'Cobro manual',banco:'Importar banco',historial:'Historial de pagos',reporte:'Reporte de deuda',cursos:'Gestion de cursos',aranceles:'Tabla de aranceles','reporte-medios':'Reporte por medio de pago','saldos-pendientes':'Saldos sin imputar',cuota10:'Cuota 10 gratis',admin:'Administración',normalizar:'Apellido, nombre y DNI'};
 
 function nav(id){
   document.querySelectorAll('.section').forEach(function(s){s.classList.remove('active');});
@@ -1048,6 +1136,7 @@ function nav(id){
   if(id==='cuota10')cargarCuota10();
   if(id==='aranceles')cargarAranceles();
   if(id==='cursos')renderCursos();
+  if(id==='normalizar')cargarNormalizacion();
 }
 
 async function actualizarDashboard(){
@@ -1114,6 +1203,78 @@ function autocompletarPrecioCurso(){
   }
 }
 
+// ───── Años (panel de administración) ─────
+async function cargarAniosAdmin(){
+  var r=await api('GET','/api/anios');
+  if(!r||!r.ok)return;
+  var h='<table style="font-size:12px"><thead><tr><th>Año</th><th>Estado</th><th></th></tr></thead><tbody>';
+  r.anios.forEach(function(a){
+    h+='<tr><td><b>'+a.anio+'</b>'+(a.anio===_anio?' <span class="badge bs">en uso</span>':'')+(a.anio===r.defecto?' <span class="badge bp">por defecto</span>':'')+'</td><td>'+a.estado+'</td><td>'+(a.anio!==r.defecto?'<button class="btn bob" style="padding:2px 7px;font-size:10.5px" onclick="anioPorDefecto('+a.anio+')">Usar por defecto</button>':'')+'</td></tr>';
+  });
+  document.getElementById('anios-lista').innerHTML=h+'</tbody></table><div style="font-size:11px;color:var(--m);margin-top:6px">"Por defecto" es el año que usan los pedidos que no eligen año (por ejemplo los backups automáticos).</div>';
+  var o=document.getElementById('anio-origen');
+  o.innerHTML=r.anios.map(function(a){return '<option>'+a.anio+'</option>';}).join('');
+  o.value=String(_anio);
+  var n=document.getElementById('anio-nuevo');if(!n.value)n.value=Math.max.apply(null,r.anios.map(function(a){return a.anio;}))+1;
+  var rn=await api('GET','/api/alumnos/normalizacion');
+  if(rn&&rn.ok)document.getElementById('norm-resumen-admin').textContent='Año '+rn.anio+': '+rn.pendientes+' de '+rn.total+' alumnos con apellido y nombre sin revisar.';
+}
+async function anioPorDefecto(a){
+  var r=await api('POST','/api/anios/defecto',{anio:a});
+  if(r&&r.ok){toast('Año por defecto: '+a,'s');cargarAniosAdmin();}
+}
+async function abrirAnioNuevo(){
+  var a=parseInt(document.getElementById('anio-nuevo').value,10),o=parseInt(document.getElementById('anio-origen').value,10);
+  if(!a){toast('Indicá el año nuevo','e');return;}
+  if(!confirm('Abrir el año '+a+' copiando los alumnos activos de '+o+'?\n\nLos datos de '+o+' no se modifican.'))return;
+  var r=await api('POST','/api/anios/abrir',{anio:a,origen:o});
+  if(!r||!r.ok){toast((r&&r.error)||'No se pudo abrir el año','e');return;}
+  toast('Año '+a+' abierto con '+r.alumnos+' alumnos','s');
+  if(confirm('Año '+a+' listo. ¿Cambiar a ese año ahora?')){seleccionarAnio(a);}else{cargarAniosAdmin();}
+}
+
+// ───── Apellido, nombre y DNI ─────
+var _normDatos=[],_normOrig={};
+async function cargarNormalizacion(){
+  var r=await api('GET','/api/alumnos/normalizacion');
+  if(!r||!r.ok)return;
+  _normDatos=r.alumnos;_normOrig={};
+  _normDatos.forEach(function(a){_normOrig[a.id]={apellidos:a.apellidos||'',nombres:a.nombres||'',documento:a.documento||''};});
+  document.querySelectorAll('.lbl-anio-n').forEach(function(e){e.textContent=r.anio;});
+  renderNormalizacion();
+}
+function renderNormalizacion(){
+  var solo=document.getElementById('norm-solo-pend').checked;
+  var lista=_normDatos.filter(function(a){return !solo||!a.nombre_revisado;});
+  var pend=_normDatos.filter(function(a){return !a.nombre_revisado;}).length;
+  document.getElementById('norm-resumen').textContent=pend+' pendientes de revisar de '+_normDatos.length+' alumnos. Mostrando '+lista.length+'.';
+  var h='<thead><tr><th>Nombre original</th><th>Apellido</th><th>Nombre</th><th>DNI</th><th>Curso</th></tr></thead><tbody>';
+  lista.forEach(function(a){
+    var esc=function(v){return String(v==null?'':v).replace(/"/g,'&quot;');};
+    h+='<tr><td style="font-size:11.5px;color:var(--m)">'+(a.nombre_revisado?'<span style="color:var(--s)">✓ </span>':'')+a.nombre+'</td>'+
+      '<td><input type="text" data-id="'+a.id+'" data-k="apellidos" value="'+esc(a.apellidos)+'" oninput="normCambio(this)" style="width:100%;min-width:150px"></td>'+
+      '<td><input type="text" data-id="'+a.id+'" data-k="nombres" value="'+esc(a.nombres)+'" oninput="normCambio(this)" style="width:100%;min-width:150px"></td>'+
+      '<td><input type="text" inputmode="numeric" data-id="'+a.id+'" data-k="documento" value="'+esc(a.documento)+'" oninput="normCambio(this)" style="width:110px"></td>'+
+      '<td style="font-size:11px">'+a.curso+'</td></tr>';
+  });
+  document.getElementById('norm-tabla').innerHTML=h+'</tbody>';
+}
+function normCambio(inp){
+  var a=_normDatos.find(function(x){return x.id===parseInt(inp.dataset.id);});
+  a[inp.dataset.k]=inp.dataset.k==='documento'?inp.value.replace(/\D/g,''):inp.value;
+  var o=_normOrig[a.id];
+  inp.parentNode.parentNode.style.background=(a.apellidos!==o.apellidos||a.nombres!==o.nombres||a.documento!==o.documento)?'#fff8e1':'';
+}
+async function guardarNormalizacion(){
+  var cambios=_normDatos.filter(function(a){var o=_normOrig[a.id];return a.apellidos!==o.apellidos||a.nombres!==o.nombres||a.documento!==o.documento;});
+  var sinRevisar=0;
+  var items=cambios.map(function(a){return {id:a.id,apellidos:a.apellidos,nombres:a.nombres,documento:a.documento};});
+  if(!items.length){toast('No hay cambios para guardar','i');return;}
+  if(!confirm('Guardar '+items.length+' alumno(s) en el año '+_anio+'?'))return;
+  var r=await api('PUT','/api/alumnos-normalizar-lote',{items:items});
+  if(r&&r.ok){toast(r.guardados+' guardados'+(r.errores.length?' · '+r.errores.length+' con error':''),r.errores.length?'e':'s');cargarNormalizacion();}
+}
+
 async function cargarAlumnos(){
   _alumnos=await api('GET','/api/alumnos');
   poblarSelects();
@@ -1128,15 +1289,16 @@ function filtrarAlumnos(){
     var activo=a.activo===1||a.activo===true||a.activo==='1';
     if(estado==='baja'&&activo)return false;
     if(estado!=='baja'&&!activo)return false;
-    if(q&&(a.nombre||'').toLowerCase().indexOf(q)<0)return false;
+    if(q&&(a.nombre||'').toLowerCase().indexOf(q)<0&&String(a.documento||'').indexOf(q)<0)return false;
     if(curso&&a.curso!==curso)return false;
     return true;
   });
   document.getElementById('alum-cnt').textContent=lista.length+' alumnos';
-  var h='<thead><tr><th>Alumno</th><th>Curso</th><th>CUITs</th><th>P. Normal</th><th>P. Bonificado</th><th>Estado</th><th></th></tr></thead><tbody>';
+  var h='<thead><tr><th>Alumno</th><th>DNI</th><th>Curso</th><th>CUITs</th><th>P. Normal</th><th>P. Bonificado</th><th>Estado</th><th></th></tr></thead><tbody>';
   lista.forEach(function(a){
     var activo=a.activo===1||a.activo===true||a.activo==='1';
     h+='<tr><td style="font-weight:500">'+a.nombre+(activo?'':'<span class="tag-inactivo">BAJA</span>')+'</td>'+
+      '<td style="font-size:11px;color:var(--m)">'+(a.documento||'—')+'</td>'+
       '<td><span class="badge bp" style="font-size:10px">'+a.curso+'</span></td>'+
       '<td style="font-size:10.5px;color:var(--m)">'+((a.cuits||'—').slice(0,25))+'</td>'+
       '<td>'+pesos(a.precio_normal)+'</td><td style="color:var(--s)">'+pesos(a.precio_bonificado)+'</td>'+
@@ -1152,7 +1314,7 @@ function filtrarAlumnos(){
 }
 
 function abrirModalNuevoAlumno(){
-  document.getElementById('ma-nombre').value='';
+  document.getElementById('ma-apellidos').value='';document.getElementById('ma-nombres').value='';document.getElementById('ma-doc').value='';
   document.getElementById('ma-pnormal').value='';
   document.getElementById('ma-pbonif').value='';
   document.getElementById('ma-cuits').value='';
@@ -1161,21 +1323,25 @@ function abrirModalNuevoAlumno(){
 }
 
 async function guardarAlumno(){
-  var nombre=document.getElementById('ma-nombre').value.trim();
+  var apellidos=document.getElementById('ma-apellidos').value.trim();
+  var nombres=document.getElementById('ma-nombres').value.trim();
+  var documento=document.getElementById('ma-doc').value.replace(/\D/g,'');
   var curso=document.getElementById('ma-curso').value;
   var pn=parseFloat(document.getElementById('ma-pnormal').value)||0;
   var pb=parseFloat(document.getElementById('ma-pbonif').value)||0;
   var cuits=document.getElementById('ma-cuits').value.trim();
   var tel=document.getElementById('ma-tel').value.trim();
-  if(!nombre||!curso){toast('Completa nombre y curso','e');return;}
-  var r=await api('POST','/api/alumnos',{nombre,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel});
+  if(!apellidos||!curso){toast('Completá apellido y curso','e');return;}
+  var r=await api('POST','/api/alumnos',{apellidos,nombres,documento,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel});
   if(!r||!r.ok){toast(r&&r.error?r.error:'Error al guardar','e');return;}
   cerrarM('m-alum');cargarAlumnos();toast('Alumno agregado','s');
 }
 
 function abrirEditAlumno(a){
   document.getElementById('ea-id').value=a.id;
-  document.getElementById('ea-nombre').value=a.nombre;
+  document.getElementById('ea-apellidos').value=a.apellidos||a.nombre||'';
+  document.getElementById('ea-nombres').value=a.nombres||'';
+  document.getElementById('ea-doc').value=a.documento||'';
   document.getElementById('ea-pnormal').value=a.precio_normal;
   document.getElementById('ea-pbonif').value=a.precio_bonificado;
   // Forzar como string para evitar formateo numérico
@@ -1187,13 +1353,16 @@ function abrirEditAlumno(a){
 
 async function guardarEdicionAlumno(){
   var id=document.getElementById('ea-id').value;
-  var nombre=document.getElementById('ea-nombre').value.trim();
+  var apellidos=document.getElementById('ea-apellidos').value.trim();
+  var nombres=document.getElementById('ea-nombres').value.trim();
+  var documento=document.getElementById('ea-doc').value.replace(/\D/g,'');
   var curso=document.getElementById('ea-curso').value;
   var pn=parseFloat(document.getElementById('ea-pnormal').value)||0;
   var pb=parseFloat(document.getElementById('ea-pbonif').value)||0;
   var cuits=document.getElementById('ea-cuits').value.trim();
   var tel=document.getElementById('ea-tel').value.trim();
-  await api('PUT','/api/alumnos/'+id,{nombre,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel});
+  if(!apellidos){toast('Falta el apellido','e');return;}
+  await api('PUT','/api/alumnos/'+id,{apellidos,nombres,documento,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel});
   cerrarM('m-edit-alum');cargarAlumnos();toast('Alumno actualizado','s');
 }
 
@@ -1215,7 +1384,7 @@ function buscarCobro(){
   var drop=document.getElementById('cb-drop');
   var activos=_alumnos.filter(function(a){return a.activo===1||a.activo===true||a.activo==='1';});
   if(!q&&!curso){drop.style.display='none';return;}
-  var matches=activos.filter(function(a){return(!q||a.nombre.toLowerCase().indexOf(q)>=0)&&(!curso||a.curso===curso);}).slice(0,10);
+  var matches=activos.filter(function(a){return(!q||a.nombre.toLowerCase().indexOf(q)>=0||String(a.documento||'').indexOf(q)>=0)&&(!curso||a.curso===curso);}).slice(0,10);
   if(matches.length===0){drop.innerHTML='<div class="ac-item" style="color:var(--m)">Sin resultados</div>';drop.style.display='block';return;}
   drop.innerHTML=matches.map(function(a){
     var nom=q?a.nombre.replace(new RegExp('('+q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi'),'<mark>$1</mark>'):a.nombre;
@@ -1246,9 +1415,10 @@ async function selAlumno(id){
   document.getElementById('cob-fecha').value=hoyStr;
 }
 
+var _cuota10Activa=true;
 function getPrecio(alumno, numCuota, cuotasPagadas) {
-  // Cuota 10 gratis si cuotas 1-9 todas pagadas con precio bonificado
-  if (numCuota === 10 && cuotasPagadas) {
+  // Cuota 10 gratis si cuotas 1-9 todas pagadas con precio bonificado (solo si el año la bonifica)
+  if (numCuota === 10 && cuotasPagadas && _cuota10Activa) {
     var ant = cuotasPagadas.filter(function(c){ return c.numero_cuota <= 9; });
     if (ant.length === 9 && ant.every(function(c){
       return c.estado === 'pagada' &&
@@ -1318,7 +1488,7 @@ async function renderCuotas(a, cuotas){
   var vencimientos = await cargarVencimientosFrontend();
   var cont=document.getElementById('cob-cuotas');
   var sinD=document.getElementById('cob-sindeuda');
-  var hoyMesIdx=new Date().getMonth();
+  var hoyMesIdx=mesDelAnioF();
   var mesesIdx=[2,3,4,5,6,7,8,9,10,11];
   var pendientes=cuotas.filter(function(c){return c.estado==='pendiente';}).sort(function(a,b){return a.numero_cuota-b.numero_cuota;});
   
@@ -1359,7 +1529,7 @@ async function renderCuotas(a, cuotas){
     var disabled=esFutura?'disabled':'';
     return '<div class="cuota-row '+(esFutura?'':'sel')+'" id="crow-'+numC+'" style="'+(esFutura?'opacity:0.7':'')+'">'+
       '<input type="checkbox" data-num="'+numC+'" '+checked+' onchange="toggleCuotaCheck(this)">'+
-      '<div class="cuota-mes">Cuota '+numC+' — '+CUOTAS[numC-1].mes+' 2026</div>'+
+      '<div class="cuota-mes">Cuota '+numC+' — '+CUOTAS[numC-1].mes+' '+_anio+'</div>'+
       tagEstado+
       tagBonif+
       '<input type="number" class="cuota-monto-input" data-num="'+numC+'" data-precio-base="'+precio+'" value="'+precio+'" min="0" step="100" '+disabled+
@@ -2425,6 +2595,7 @@ async function guardarVencimientos(){
 }
 
 async function cargarStatsAdmin() {
+  cargarAniosAdmin();
   var r = await api('GET', '/api/admin/stats');
   if (!r) return;
   var html =
@@ -2478,7 +2649,16 @@ function c10Msg(f){
     (f.aPagar>0?' Importe a pagar con descuento: '+pesos(f.aPagar)+'.':'')+' Instituto Cultural Cerrillos. Gracias!';
   return encodeURIComponent(txt);
 }
+async function guardarModoCuota10(){
+  var activa=document.getElementById('c10-modo').value==='1';
+  if(!confirm(activa?'La cuota 10 del año '+_anio+' vuelve a bonificarse para quienes cumplan la condición. ¿Confirmás?':'La cuota 10 del año '+_anio+' se cobrará normalmente a todos (sin bonificación). ¿Confirmás?')){document.getElementById('c10-modo').value=_cuota10Activa?'1':'0';return;}
+  var r=await api('POST','/api/cuota10-config',{activa:activa});
+  if(r&&r.ok){_cuota10Activa=activa;toast(activa?'Cuota 10 bonificada':'Cuota 10 sin bonificación','s');await init();nav('cuota10');}
+}
 async function cargarCuota10(){
+  document.querySelectorAll('.lbl-anio-n').forEach(function(e){e.textContent=_anio;});
+  document.getElementById('c10-modo').value=_cuota10Activa?'1':'0';
+  document.getElementById('c10-modo-msg').textContent=_cuota10Activa?'':'Este año no hay bonificación de cuota 10: el reporte queda vacío.';
   document.getElementById('c10-tabla').innerHTML='<div style="color:var(--m);font-size:13px">Cargando...</div>';
   try {
     var r = await api('GET','/api/reporte/bonificacion-ultima-cuota?formato=json');
@@ -2901,7 +3081,7 @@ async function abrirDetalleAlumno(id){
   {
     var mesesNombreCC = ['Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
     var MESES_IDX_CC = [2,3,4,5,6,7,8,9,10,11];
-    var hoyMesCC = new Date().getMonth();
+    var hoyMesCC = mesDelAnioF();
 
     // ==== Motor de reparto en dos pasadas ====
     // Pase 1: repartir cada pago entre las cuotas que menciona su concepto, usando el precio
@@ -3404,7 +3584,7 @@ function abrirBonificar(alumnoId, numCuota, precioNormal) {
     _bonifCuota=_pendingBonifCuota;
     _bonifPrecioNormal=_pendingBonifPrecioNormal;
     var a=_reporte.find(function(x){return x.id===_bonifAlumnoId;});
-    document.getElementById('bonif-info').textContent=(a?a.nombre:'')+' — Cuota '+_bonifCuota+' ('+CUOTAS[_bonifCuota-1].mes+' 2026) — Precio normal: '+pesos(_bonifPrecioNormal);
+    document.getElementById('bonif-info').textContent=(a?a.nombre:'')+' — Cuota '+_bonifCuota+' ('+CUOTAS[_bonifCuota-1].mes+' '+_anio+') — Precio normal: '+pesos(_bonifPrecioNormal);
     document.getElementById('bonif-tipo').value='personalizado';
     document.getElementById('bonif-monto').value=_bonifPrecioNormal;
     document.getElementById('bonif-motivo').value='';
@@ -3458,7 +3638,7 @@ function abrirReimputar(alumnoId, cuotaOrigen) {
   _reimputarAlumnoId = alumnoId;
   _reimputarCuotaOrigen = cuotaOrigen;
   var a = _reporte.find(function(x){ return x.id === alumnoId; });
-  document.getElementById('reim-info').textContent = (a ? a.nombre : '') + ' — Cuota ' + cuotaOrigen + ' (' + CUOTAS[cuotaOrigen-1].mes + ' 2026)';
+  document.getElementById('reim-info').textContent = (a ? a.nombre : '') + ' — Cuota ' + cuotaOrigen + ' (' + CUOTAS[cuotaOrigen-1].mes + ' ' + _anio + ')';
   // Poblar selector de destino con cuotas disponibles (1-10 excepto la origen)
   var sel = document.getElementById('reim-destino');
   sel.innerHTML = '';
@@ -3466,7 +3646,7 @@ function abrirReimputar(alumnoId, cuotaOrigen) {
     if (c.num === cuotaOrigen) return;
     var o = document.createElement('option');
     o.value = c.num;
-    o.textContent = 'Cuota ' + c.num + ' — ' + c.mes + ' 2026';
+    o.textContent = 'Cuota ' + c.num + ' — ' + c.mes + ' ' + _anio;
     sel.appendChild(o);
   });
   abrirM('m-reimputar');
@@ -3860,7 +4040,7 @@ async function loginSistema() {
       _sistemaAutenticado=true;
       sessionStorage.setItem('auth','1');
       document.getElementById('login-screen').style.display='none';
-      init();
+      iniciarSistema();
     } else {
       var err=document.getElementById('login-err');
       err.textContent='Clave incorrecta';err.style.display='block';
@@ -3898,7 +4078,7 @@ async function verificarCodigoSistema() {
 window.addEventListener('load', function(){
   if(_sistemaAutenticado){
     document.getElementById('login-screen').style.display='none';
-    init();
+    iniciarSistema();
   } else {
     document.getElementById('login-screen').style.display='flex';
     setTimeout(function(){document.getElementById('login-pwd').focus();},200);
