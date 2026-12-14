@@ -9,6 +9,13 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.static('public'));
+// Año de trabajo de cada pedido (ver bloque "Años" más arriba)
+app.use('/api', (req, res, next) => {
+  let a = parseInt(req.headers['x-anio'] || req.query.anio, 10);
+  if (!a) a = _anioDefault;
+  if (!aniosConocidos.has(a)) return res.status(400).json({ ok: false, error: 'El año ' + a + ' no está abierto' });
+  ctxAnio.run({ anio: a, schema: schemaDeAnio(a) }, next);
+});
 
 // MODO DEMO — debe estar antes de todo
 const DEMO_MODE = process.env.DEMO_MODE === 'true';
@@ -18,12 +25,37 @@ if (DEMO_MODE) console.log('🎯 MODO DEMO ACTIVO — schema: demo, máximo 5 al
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } });
 
+// ───────── Años ─────────
+// Cada año de trabajo vive en su propio "schema" de la misma base: 2026 es el schema original
+// ("public", sin tocar) y cada año nuevo es "anio_AAAA" con las mismas tablas. Cada pedido
+// declara el año con el encabezado X-Anio (o ?anio=) y todas las consultas trabajan sobre ese
+// año sin tener que reescribirlas. La tabla "anios" (siempre en public) lista los años abiertos.
+const { AsyncLocalStorage } = require('async_hooks');
+const ctxAnio = new AsyncLocalStorage();
+const ANIO_BASE = 2026;
+let _anioDefault = ANIO_BASE;
+const aniosConocidos = new Set([ANIO_BASE]);
+function schemaDeAnio(a) { return a === ANIO_BASE ? 'public' : 'anio_' + parseInt(a); }
+function ANIO() { const st = ctxAnio.getStore(); return st ? st.anio : _anioDefault; }
+function enAnio(anio, fn) { return ctxAnio.run({ anio, schema: schemaDeAnio(anio) }, fn); }
+// Mes (0-11) "actual" respecto del año que se está viendo: un año ya cerrado está vencido entero,
+// y uno futuro todavía no empezó.
+function mesDelAnio(d) {
+  const hoy = d || new Date(); const a = ANIO(); const y = hoy.getFullYear();
+  return a < y ? 11 : (a > y ? -1 : hoy.getMonth());
+}
+
 let _vigCache = null; // precios por vigencia (aranceles + aranceles_precios), compartido por todo el reporte
 async function q(sql, params = []) {
   if (_vigCache && /^\s*(INSERT|UPDATE|DELETE)/i.test(sql) && /aranceles/i.test(sql)) _vigCache = null;
   const client = await pool.connect();
   try {
-    if (DEMO_MODE) await client.query('SET search_path TO demo');
+    const st = ctxAnio.getStore();
+    const schema = DEMO_MODE ? 'demo' : (st ? st.schema : schemaDeAnio(_anioDefault));
+    if (client.__sp !== schema) {
+      await client.query('SET search_path TO ' + schema + (schema === 'public' ? '' : ', public'));
+      client.__sp = schema;
+    }
     const res = await client.query(sql, params);
     return res.rows;
   } finally { client.release(); }
@@ -49,7 +81,7 @@ const VENCIMIENTOS_DEFAULT = [
 async function getVencimientos() {
   const row = await q1("SELECT valor FROM config WHERE clave='vencimientos_bonif'");
   if (row) { try { return JSON.parse(row.valor); } catch(e) {} }
-  return VENCIMIENTOS_DEFAULT;
+  return VENCIMIENTOS_DEFAULT.map(v => v.replace('/2026', '/' + ANIO()));
 }
 
 async function getMoraPorcentaje() {
@@ -95,7 +127,29 @@ function getPrecio(alumno, numCuota, dia, vencimientos) {
   return esBonif ? parseFloat(alumno.precio_bonificado) : parseFloat(alumno.precio_normal);
 }
 
+// ¿Este año se bonifica la cuota 10? (config 'cuota10_activa'; por defecto sí). Se decide año por año.
+const _c10Cache = {};
+async function cuota10Activa() {
+  const sch = (ctxAnio.getStore()||{}).schema || schemaDeAnio(_anioDefault);
+  const c = _c10Cache[sch];
+  if (c && Date.now() - c.t < 5000) return c.v;
+  const row = await q1("SELECT valor FROM config WHERE clave='cuota10_activa'");
+  const v = row ? row.valor !== '0' : true;
+  _c10Cache[sch] = { t: Date.now(), v };
+  return v;
+}
+app.get('/api/cuota10-config', async (req,res) => {
+  res.json({ok:true, activa: await cuota10Activa(), anio: ANIO()});
+});
+app.post('/api/cuota10-config', async (req,res) => {
+  const activa = !!(req.body && req.body.activa);
+  await q("INSERT INTO config (clave,valor) VALUES ('cuota10_activa',$1) ON CONFLICT (clave) DO UPDATE SET valor=$1", [activa ? '1' : '0']);
+  delete _c10Cache[(ctxAnio.getStore()||{}).schema || schemaDeAnio(_anioDefault)];
+  res.json({ok:true, activa});
+});
+
 async function cuota10Gratis(alumnoId, alumno, cuotasPrec) {
+  if (!(await cuota10Activa())) return false;
   const cuotas19 = cuotasPrec
     ? cuotasPrec.filter(c=>c.numero_cuota<=9)
     : await q('SELECT * FROM cuotas WHERE alumno_id=$1 AND numero_cuota<=9', [alumnoId]);
@@ -107,12 +161,13 @@ async function cuota10Gratis(alumnoId, alumno, cuotasPrec) {
 // tenía este alumno en la vigencia que regía en esa fecha (no el precio actual). Así, un
 // cambio de precio nuevo no reinterpreta retroactivamente cuotas de meses anteriores.
 async function cargarVigencias() {
-  if (_vigCache && Date.now() - _vigCache.t < 10000) return _vigCache;
+  const _sch = (ctxAnio.getStore()||{}).schema || schemaDeAnio(_anioDefault);
+  if (_vigCache && _vigCache.schema === _sch && Date.now() - _vigCache.t < 10000) return _vigCache;
   const vigencias = await q('SELECT id,desde FROM aranceles ORDER BY desde ASC');
   const filas = vigencias.length ? await q('SELECT arancel_id,alumno_id,precio_normal,precio_bonificado FROM aranceles_precios') : [];
   const porClave = {};
   filas.forEach(r => { porClave[r.arancel_id + '_' + r.alumno_id] = { precio_normal: parseFloat(r.precio_normal)||0, precio_bonificado: parseFloat(r.precio_bonificado)||0 }; });
-  _vigCache = { t: Date.now(), vigencias, porClave };
+  _vigCache = { t: Date.now(), schema: _sch, vigencias, porClave };
   return _vigCache;
 }
 
@@ -175,6 +230,128 @@ function parsearMonto(valor) {
   return parseFloat(s) || 0;
 }
 
+
+// ───────── Identidad del alumno: apellido, nombre, documento ─────────
+function componerNombre(apellidos, nombres) {
+  const a = String(apellidos||'').trim(), n = String(nombres||'').trim();
+  return (n ? a + ', ' + n : a).toUpperCase();
+}
+// Propuesta de separación para nombres cargados en una sola celda. Es una sugerencia: queda para revisar.
+function splitNombre(nombre) {
+  const t = String(nombre||'').trim().replace(/\s+/g, ' ');
+  if (/^FLIA\b/i.test(t)) return { apellidos: t, nombres: '' };
+  if (t.includes(',')) { const [a, ...r] = t.split(','); return { apellidos: a.trim(), nombres: r.join(',').trim() }; }
+  const p = t.split(' ');
+  if (p.length <= 1) return { apellidos: t, nombres: '' };
+  const k = p.length <= 3 ? 1 : Math.ceil(p.length / 2);
+  return { apellidos: p.slice(0, k).join(' '), nombres: p.slice(k).join(' ') };
+}
+// Columnas nuevas de alumnos (se aplica a cada año). No toca "nombre": la información original queda.
+async function migrarIdentidad() {
+  await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS apellidos TEXT");
+  await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS nombres TEXT");
+  await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS documento TEXT DEFAULT ''");
+  await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS persona_id INTEGER");
+  await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS nombre_revisado BOOLEAN DEFAULT FALSE");
+  await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS nombre_original TEXT");
+  await q("UPDATE alumnos SET persona_id=id WHERE persona_id IS NULL");
+  const sin = await q("SELECT id,nombre FROM alumnos WHERE apellidos IS NULL");
+  for (const a of sin) {
+    const sp = splitNombre(a.nombre);
+    await q("UPDATE alumnos SET apellidos=$1,nombres=$2 WHERE id=$3", [sp.apellidos, sp.nombres, a.id]);
+  }
+}
+
+// ───────── Apertura de un año nuevo ─────────
+async function abrirAnio(anio, origen) {
+  anio = parseInt(anio); origen = parseInt(origen);
+  if (!anio || anio < 2000 || anio > 2100) throw new Error('Año inválido');
+  if (aniosConocidos.has(anio)) throw new Error('El año ' + anio + ' ya está abierto');
+  if (!aniosConocidos.has(origen)) throw new Error('El año de origen ' + origen + ' no existe');
+  const dst = schemaDeAnio(anio), src = schemaDeAnio(origen);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('CREATE SCHEMA ' + dst);
+    const tablas = (await client.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name<>'anios'")).rows.map(r => r.table_name);
+    for (const t of tablas) await client.query(`CREATE TABLE ${dst}."${t}" (LIKE public."${t}" INCLUDING ALL)`);
+    await client.query(`CREATE TRIGGER trg_recalcular_saldo_favor AFTER INSERT OR UPDATE ON ${dst}.cuotas FOR EACH ROW EXECUTE FUNCTION public.fn_recalcular_saldo_favor()`);
+    await client.query(`INSERT INTO ${dst}.cursos (nombre,activo) SELECT nombre,activo FROM ${src}.cursos`);
+    const arOrigen = (await client.query(`SELECT id FROM ${src}.aranceles ORDER BY desde DESC LIMIT 1`)).rows[0];
+    const cols = 'nombre,apellidos,nombres,documento,persona_id,nombre_revisado,nombre_original,curso,cuits,precio_normal,precio_bonificado,activo,telefono,precio_especial,saldo_favor,metodo_resolucion';
+    const sel = `a.nombre,a.apellidos,a.nombres,a.documento,COALESCE(a.persona_id,a.id),a.nombre_revisado,a.nombre_original,a.curso,a.cuits,` +
+      (arOrigen ? `COALESCE(ap.precio_normal,a.precio_normal),COALESCE(ap.precio_bonificado,a.precio_bonificado)` : `a.precio_normal,a.precio_bonificado`) +
+      `,TRUE,a.telefono,a.precio_especial,0,'fecha'`;
+    const join = arOrigen ? `LEFT JOIN ${src}.aranceles_precios ap ON ap.alumno_id=a.id AND ap.arancel_id=${parseInt(arOrigen.id)}` : '';
+    const rAl = await client.query(`INSERT INTO ${dst}.alumnos (${cols}) SELECT ${sel} FROM ${src}.alumnos a ${join} WHERE a.activo=TRUE ORDER BY a.id`);
+    const ar = (await client.query(`INSERT INTO ${dst}.aranceles (desde,descripcion,creado) VALUES ($1,$2,$3) RETURNING id`, [anio + '-03-01', 'Inicio ' + anio, new Date().toISOString()])).rows[0];
+    await client.query(`INSERT INTO ${dst}.aranceles_precios (arancel_id,alumno_id,precio_normal,precio_bonificado) SELECT $1,id,precio_normal,precio_bonificado FROM ${dst}.alumnos`, [ar.id]);
+    if (arOrigen) await client.query(`INSERT INTO ${dst}.aranceles_cursos (arancel_id,curso,precio_normal,precio_bonificado) SELECT $1,curso,precio_normal,precio_bonificado FROM ${src}.aranceles_cursos WHERE arancel_id=$2`, [ar.id, arOrigen.id]);
+    // configuración: vencimientos (mismas fechas, año nuevo — hay que revisarlas) y mora
+    const cfg = (await client.query(`SELECT clave,valor FROM ${src}.config WHERE clave IN ('vencimientos_bonif','mora_porcentaje','cuota10_activa')`)).rows;
+    let tieneVenc = false;
+    for (const c of cfg) {
+      let v = c.valor;
+      if (c.clave === 'vencimientos_bonif') { tieneVenc = true; v = v.split('/' + origen).join('/' + anio); }
+      await client.query(`INSERT INTO ${dst}.config (clave,valor) VALUES ($1,$2)`, [c.clave, v]);
+    }
+    if (!tieneVenc) await client.query(`INSERT INTO ${dst}.config (clave,valor) VALUES ('vencimientos_bonif',$1)`, [JSON.stringify(VENCIMIENTOS_DEFAULT.map(v => v.replace('/2026', '/' + anio)))]);
+    await client.query(`INSERT INTO ${dst}.config (clave,valor) VALUES ('iniciado','anio')`);
+    await client.query(`INSERT INTO public.anios (anio,estado,creado) VALUES ($1,'abierto',$2)`, [anio, new Date().toISOString()]);
+    await client.query('COMMIT');
+    aniosConocidos.add(anio); _vigCache = null;
+    return { anio, origen, alumnos: rAl.rowCount };
+  } catch (e) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw e;
+  } finally { client.release(); }
+}
+
+app.get('/api/anios', async (req, res) => {
+  const filas = await enAnio(ANIO_BASE, () => q('SELECT anio,estado,creado FROM public.anios ORDER BY anio'));
+  res.json({ ok: true, anios: filas, actual: ANIO(), defecto: _anioDefault });
+});
+app.post('/api/anios/abrir', async (req, res) => {
+  try { res.json({ ok: true, ...(await abrirAnio(req.body.anio, req.body.origen)) }); }
+  catch (e) { res.json({ ok: false, error: e.message }); }
+});
+app.post('/api/anios/defecto', async (req, res) => {
+  const a = parseInt(req.body.anio);
+  if (!aniosConocidos.has(a)) return res.json({ ok: false, error: 'Año no abierto' });
+  _anioDefault = a;
+  await enAnio(ANIO_BASE, () => q("INSERT INTO config (clave,valor) VALUES ('anio_default',$1) ON CONFLICT (clave) DO UPDATE SET valor=$1", [String(a)]));
+  res.json({ ok: true, defecto: a });
+});
+
+// Revisión de apellido / nombre / documento
+app.get('/api/alumnos/normalizacion', async (req, res) => {
+  const filas = await q("SELECT id,nombre,apellidos,nombres,documento,nombre_revisado,curso,activo FROM alumnos ORDER BY nombre_revisado, apellidos, nombres");
+  res.json({ ok: true, anio: ANIO(), total: filas.length, pendientes: filas.filter(f => !f.nombre_revisado).length, alumnos: filas });
+});
+async function guardarIdentidad(id, apellidos, nombres, documento) {
+  const ap = String(apellidos||'').trim().toUpperCase(), no = String(nombres||'').trim().toUpperCase();
+  if (!ap) throw new Error('Falta el apellido');
+  const doc = String(documento||'').replace(/\D/g, '');
+  const nom = componerNombre(ap, no);
+  await q('UPDATE alumnos SET nombre_original=COALESCE(nombre_original,nombre), nombre=$1, apellidos=$2, nombres=$3, documento=$4, nombre_revisado=TRUE WHERE id=$5', [nom, ap, no, doc, id]);
+  await q('UPDATE pagos SET alumno_nombre=$1 WHERE alumno_id=$2', [nom, id]);
+  const dup = doc ? await q("SELECT id,nombre FROM alumnos WHERE documento=$1 AND id<>$2 AND activo=TRUE", [doc, id]) : [];
+  return { nombre: nom, documento: doc, repetido_en: dup.map(d => d.nombre) };
+}
+app.put('/api/alumnos/:id/identidad', async (req, res) => {
+  try { res.json({ ok: true, ...(await guardarIdentidad(parseInt(req.params.id), req.body.apellidos, req.body.nombres, req.body.documento)) }); }
+  catch (e) { res.json({ ok: false, error: e.message }); }
+});
+app.put('/api/alumnos-normalizar-lote', async (req, res) => {
+  const items = Array.isArray(req.body.items) ? req.body.items : [];
+  let ok = 0; const errores = [];
+  for (const it of items) {
+    try { await guardarIdentidad(parseInt(it.id), it.apellidos, it.nombres, it.documento); ok++; }
+    catch (e) { errores.push({ id: it.id, error: e.message }); }
+  }
+  res.json({ ok: true, guardados: ok, errores });
+});
+
 async function inicializarDB() {
   // Crear schema demo si corresponde
   if (DEMO_MODE) {
@@ -228,10 +405,22 @@ async function inicializarDB() {
     if (!DEMO_MODE) await cargarDatosIniciales();
     else await q("INSERT INTO config (clave,valor) VALUES ('iniciado','demo') ON CONFLICT DO NOTHING");
   }
+
+  if (!DEMO_MODE) {
+    // Registro de años: 2026 es el schema original; el resto se lee de public.anios
+    await q("CREATE TABLE IF NOT EXISTS public.anios (anio INTEGER PRIMARY KEY, estado TEXT DEFAULT 'abierto', creado TEXT DEFAULT '')");
+    await q("INSERT INTO public.anios (anio,estado,creado) VALUES ($1,'abierto',$2) ON CONFLICT DO NOTHING", [ANIO_BASE, new Date().toISOString()]);
+    (await q("SELECT anio FROM public.anios ORDER BY anio")).forEach(r => aniosConocidos.add(r.anio));
+    const def = await q1("SELECT valor FROM config WHERE clave='anio_default'");
+    if (def && aniosConocidos.has(parseInt(def.valor))) _anioDefault = parseInt(def.valor);
+    for (const a of aniosConocidos) await enAnio(a, migrarIdentidad);
+  } else {
+    await migrarIdentidad();
+  }
 }
 
 async function generarCuotas(alumnoId) {
-  const mesActual = new Date().getMonth();
+  const mesActual = mesDelAnio();
   for (let i = 0; i < MESES_IDX.length; i++) {
     if (MESES_IDX[i] <= mesActual) await q('INSERT INTO cuotas (alumno_id,numero_cuota,estado) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [alumnoId, i+1, 'pendiente']);
   }
@@ -246,7 +435,7 @@ async function cargarDatosIniciales() {
   ];
   for (const a of alumnosData) await q('INSERT INTO alumnos (nombre,curso,cuits,precio_normal,precio_bonificado) VALUES ($1,$2,$3,$4,$5)', a);
 
-  const mesActual = new Date().getMonth();
+  const mesActual = mesDelAnio();
   const pagosHist = [{id:1,c:[true,true,false]},{id:2,c:[true,true,false]},{id:3,c:[true,true,false]},{id:4,c:[true,false,false]},{id:5,c:[true,true,true]},{id:6,c:[false,false,true]},{id:7,c:[true,true,true]},{id:8,c:[true,true,true]},{id:9,c:[true,true,false]},{id:10,c:[false,false,false]},{id:11,c:[true,true,true]},{id:12,c:[true,true,true]},{id:13,c:[false,true,true]},{id:14,c:[true,true,false]},{id:15,c:[true,true,true]},{id:16,c:[true,true,true]},{id:17,c:[true,true,true]},{id:18,c:[true,true,true]},{id:19,c:[true,true,true]},{id:20,c:[false,true,false]},{id:21,c:[false,false,false]},{id:22,c:[true,true,true]},{id:23,c:[true,true,true]},{id:24,c:[true,true,false]},{id:25,c:[true,true,true]},{id:26,c:[true,false,false]},{id:27,c:[true,true,true]},{id:28,c:[true,true,true]},{id:29,c:[true,true,false]},{id:30,c:[true,true,false]},{id:31,c:[false,false,false]},{id:32,c:[true,true,true]},{id:33,c:[true,true,false]},{id:34,c:[true,true,true]},{id:35,c:[false,true,true]},{id:36,c:[true,true,false]},{id:37,c:[true,true,true]},{id:38,c:[true,true,true]},{id:39,c:[true,true,true]},{id:40,c:[true,true,true]},{id:41,c:[true,true,true]},{id:42,c:[true,true,true]},{id:43,c:[true,true,false]},{id:44,c:[true,true,false]},{id:45,c:[true,true,false]},{id:46,c:[true,true,false]},{id:47,c:[true,true,true]},{id:48,c:[true,true,false]},{id:49,c:[true,true,true]},{id:50,c:[true,true,false]},{id:51,c:[true,true,false]},{id:52,c:[true,true,false]},{id:53,c:[true,true,false]},{id:54,c:[true,true,false]},{id:55,c:[false,true,false]},{id:56,c:[false,false,false]},{id:57,c:[true,true,true]},{id:58,c:[true,true,false]},{id:59,c:[true,true,true]},{id:60,c:[true,true,true]},{id:61,c:[false,true,true]},{id:62,c:[true,true,true]},{id:63,c:[true,true,true]},{id:64,c:[true,true,true]},{id:65,c:[true,true,true]},{id:66,c:[true,true,true]},{id:67,c:[true,true,true]},{id:68,c:[false,true,true]},{id:69,c:[true,true,true]},{id:70,c:[true,true,true]},{id:71,c:[true,true,true]},{id:72,c:[true,true,true]},{id:73,c:[true,true,false]},{id:74,c:[true,true,false]},{id:75,c:[true,true,true]},{id:76,c:[false,false,false]},{id:77,c:[true,true,true]},{id:78,c:[true,true,false]},{id:79,c:[true,true,false]},{id:80,c:[true,true,true]},{id:81,c:[true,true,true]},{id:82,c:[false,false,false]},{id:83,c:[false,false,false]},{id:84,c:[true,true,false]},{id:85,c:[true,true,true]},{id:86,c:[true,true,false]},{id:87,c:[false,true,true]},{id:88,c:[true,true,false]},{id:89,c:[true,true,false]},{id:90,c:[true,true,false]},{id:91,c:[true,true,true]},{id:92,c:[true,true,true]},{id:93,c:[true,true,true]},{id:94,c:[true,true,true]},{id:95,c:[true,true,true]},{id:96,c:[true,true,true]},{id:97,c:[true,true,true]},{id:98,c:[true,true,true]},{id:99,c:[false,false,false]},{id:100,c:[true,true,true]},{id:101,c:[true,true,true]},{id:102,c:[true,true,false]},{id:103,c:[true,false,false]},{id:104,c:[true,true,true]},{id:105,c:[false,true,false]},{id:106,c:[true,true,true]},{id:107,c:[true,true,true]},{id:108,c:[true,true,true]},{id:109,c:[true,true,true]},{id:110,c:[true,true,false]},{id:111,c:[true,true,true]},{id:112,c:[true,false,false]},{id:113,c:[true,true,true]},{id:114,c:[true,true,false]},{id:115,c:[true,true,false]},{id:116,c:[true,true,false]},{id:117,c:[true,true,false]},{id:118,c:[true,false,true]},{id:119,c:[true,true,true]},{id:120,c:[true,true,false]},{id:121,c:[true,true,false]},{id:122,c:[false,false,false]},{id:123,c:[true,true,false]},{id:124,c:[true,true,true]},{id:125,c:[true,true,true]},{id:126,c:[true,true,false]},{id:127,c:[true,true,true]},{id:128,c:[false,true,false]},{id:129,c:[true,true,true]},{id:130,c:[true,true,true]},{id:131,c:[false,true,false]},{id:132,c:[true,true,true]},{id:133,c:[true,true,true]},{id:134,c:[true,true,true]},{id:135,c:[true,true,false]},{id:136,c:[true,true,false]},{id:137,c:[true,true,true]},{id:138,c:[true,true,true]},{id:139,c:[true,true,true]},{id:140,c:[true,true,true]},{id:141,c:[true,false,false]},{id:142,c:[true,true,true]},{id:143,c:[true,true,true]},{id:144,c:[false,true,true]},{id:145,c:[true,true,true]},{id:146,c:[true,true,true]},{id:147,c:[true,true,false]},{id:148,c:[false,true,false]},{id:149,c:[true,true,true]},{id:150,c:[true,true,true]},{id:151,c:[true,true,true]},{id:152,c:[true,true,true]},{id:153,c:[true,true,true]},{id:154,c:[true,true,true]}];
 
   const FECHAS={"CARABAJAL ANA PAULA":{"1":"2026-03-31","2":"","3":""},"MAURIN GIANA":{"1":"2026-03-10","2":"2026-04-09","3":""},"MARTINEZ CARBAJO IVAN":{"1":"2026-03-12","2":"2026-04-09","3":""},"NIEVA GUEMES MIA ISABELLA":{"1":"2026-03-31","2":"","3":""},"BENICIO BELEN":{"1":"2026-03-21","2":"2026-04-09","3":"2026-05-08"},"CARI, NIRVANA":{"1":"","2":"","3":"2026-05-11"},"DIAZ LOLA":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-09"},"NUGHES, LEON":{"1":"2026-03-02","2":"","3":"2026-05-12"},"TRONCOSO ALMA":{"1":"2026-03-26","2":"2026-04-23","3":""},"ALCALA, MATEO":{"1":"","2":"","3":""},"APAZA BORELLI, VERONICA":{"1":"2026-03-04","2":"2026-04-09","3":"2026-05-07"},"GARCIA, NICOLE":{"1":"2026-03-10","2":"2026-04-07","3":"2026-05-05"},"GUZMAN, INAKI":{"1":"","2":"2026-04-09","3":"2026-05-10"},"LARA LUCIO":{"1":"2026-04-07","2":"2026-04-07","3":""},"LOPEZ BERRUEZO, PILAR":{"1":"2026-03-12","2":"2026-04-09","3":"2026-05-11"},"RUSSO RADA, FRANCESCA":{"1":"2026-03-03","2":"2026-04-07","3":"2026-05-08"},"MORALES BELLIDO ALVARO":{"1":"2026-03-26","2":"2026-05-04","3":"2026-05-04"},"MARTINEZ RUIZ BAUTISTA":{"1":"2026-03-10","2":"2026-05-14","3":"2026-05-14"},"ALTOBELLI, ANA":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-06"},"MARTINEZ ARGANARAZ ARIEL":{"1":"","2":"2026-04-13","3":""},"LOPEZ GARCIA VALENTINA":{"1":"","2":"","3":""},"CARDENAS, ARACELI":{"1":"2026-03-10","2":"2026-04-10","3":"2026-05-11"},"MORALES, JUANA":{"1":"2026-03-12","2":"2026-04-07","3":"2026-05-05"},"MORALES, LAUTARO":{"1":"2026-03-09","2":"2026-04-06","3":""},"VILLARREAL, MELANIE":{"1":"2026-03-09","2":"2026-04-08","3":"2026-05-06"},"VERCELLINO IGNACIO":{"1":"2026-04-06","2":"","3":""},"PALACIOS ERNESTINA":{"1":"2026-03-09","2":"2026-03-31","3":"2026-05-05"},"CASAS, GUILLERMINA":{"1":"2026-03-02","2":"2026-04-01","3":"2026-05-01"},"DIAZ TORRES, JOSEFINA":{"1":"2026-03-03","2":"","3":""},"LOPEZ, AGNES":{"1":"2026-03-09","2":"2026-04-30","3":""},"MICOL, FRANCISCO":{"1":"","2":"","3":""},"VITALE GUADALUPE":{"1":"2026-03-09","2":"2026-04-07","3":"2026-05-08"},"CAMACHO AMPARO":{"1":"2026-03-17","2":"2026-04-09","3":""},"CANABIDES, ALLEGRA":{"1":"2026-03-19","2":"2026-04-09","3":"2026-05-11"},"FERNANDEZ AMARELIS":{"1":"","2":"2026-04-15","3":"2026-05-14"},"LUNA, SANTINO":{"1":"2026-03-17","2":"2026-04-09","3":""},"NUNEZ, ALEXANDER":{"1":"2026-03-10","2":"2026-04-07","3":"2026-05-05"},"QUIROGA AMPARO":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-11"},"SOSA, SANTIAGO":{"1":"2026-03-03","2":"2026-04-01","3":"2026-05-05"},"TOLABA CARABAJAL KARLA ARIANA":{"1":"2026-03-03","2":"2026-04-07","3":"2026-05-07"},"ZARATE LUCIA":{"1":"2026-03-05","2":"2026-04-09","3":"2026-05-11"},"ALVAREZ LOURDES":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-07"},"CABRERA AMADEO BENICIO":{"1":"2026-04-14","2":"2026-04-16","3":""},"GUANCA PATRICIO MATIAS FEDERICO":{"1":"2026-03-19","2":"2026-04-09","3":""},"CARRASCO, GAEL TIZIANO":{"1":"2026-03-02","2":"2026-04-15","3":""},"FLIA AMADO RUSSO":{"1":"2026-03-02","2":"2026-04-06","3":""},"FLIA BRITO":{"1":"","2":"2026-04-23","3":"2026-05-12"},"FLIA COTINI":{"1":"2026-03-26","2":"2026-04-30","3":""},"FLIA CAYO E Y RAFAELA":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-09"},"FLIA CAYO A Y TAIEL":{"1":"2026-03-04","2":"2026-04-01","3":""},"FLIA DIAZ MORALES":{"1":"2026-03-10","2":"2026-04-09","3":""},"FLIA LACURI":{"1":"2026-03-03","2":"2026-04-09","3":""},"FLIA MAMANI RUIZ":{"1":"2026-03-04","2":"2026-03-30","3":""},"FLIA MARTINEZ":{"1":"2026-04-06","2":"2026-04-06","3":""},"FLIA MOYA":{"1":"","2":"2026-04-19","3":""},"FLIA ORTEGA":{"1":"","2":"","3":""},"FLIA RAMIREZ ORTUNO":{"1":"2026-03-12","2":"2026-04-09","3":"2026-05-11"},"FLIA RIVERO":{"1":"2026-03-05","2":"2026-04-08","3":""},"FLIA ROSAS":{"1":"2026-03-05","2":"2026-04-07","3":"2026-05-03"},"FLIA RUANO":{"1":"2026-03-30","2":"2026-04-09","3":"2026-05-06"},"FLIA OLIVEIRA BEJARANO":{"1":"","2":"2026-04-07","3":"2026-05-11"},"FLIA SANTAFE":{"1":"2026-03-03","2":"2026-04-09","3":"2026-05-06"},"FLIA GITIAN":{"1":"2026-04-07","2":"2026-04-07","3":"2026-05-11"},"FLIA SARAVIA":{"1":"2026-03-31","2":"2026-04-10","3":"2026-05-04"},"FLIA SUAREZ":{"1":"2026-03-11","2":"2026-04-09","3":"2026-05-11"},"FLIA TACTAGI":{"1":"2026-03-05","2":"2026-04-06","3":"2026-05-06"},"FLIA TEJERINA":{"1":"2026-03-10","2":"2026-04-10","3":"2026-05-10"},"FLIA TOLABA":{"1":"","2":"2026-04-09","3":"2026-05-11"},"FLIA VACA MONASTEROLO":{"1":"2026-03-05","2":"2026-04-08","3":"2026-05-05"},"FLIA VERCELLINO R":{"1":"2026-03-04","2":"2026-04-04","3":"2026-05-02"},"FLIA VILLAFANE GUITIAN":{"1":"2026-03-08","2":"2026-04-07","3":"2026-05-08"},"FLIA LIENDRO":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-11"},"FLIA CARI":{"1":"2026-03-09","2":"2026-04-01","3":""},"FLIA RIOS":{"1":"2026-03-09","2":"2026-04-07","3":""},"FLIA MARTINEZ ISAIAS TOBIAS":{"1":"2026-03-10","2":"2026-04-08","3":"2026-05-11"},"FLIA GASPAR GUITIAN":{"1":"","2":"","3":""},"FLIA FECCIA":{"1":"2026-03-31","2":"2026-04-08","3":"2026-05-11"},"FLIA RIOS THIAGO RUTH":{"1":"2026-03-31","2":"2026-04-13","3":""},"FLIA CASIMIRO":{"1":"2026-03-13","2":"2026-04-20","3":""},"ANTUNA MAITENA":{"1":"2026-03-05","2":"2026-04-05","3":"2026-05-04"},"CABRAL SIMON":{"1":"2026-03-03","2":"2026-04-09","3":"2026-05-06"},"CARDENAS, MAILEN":{"1":"","2":"","3":""},"CRUZ, LUDMILA":{"1":"","2":"","3":""},"GUANCA, YAHIR":{"1":"2026-03-09","2":"2026-04-09","3":""},"SORIA LIENDRO, LIA":{"1":"2026-03-10","2":"2026-05-13","3":"2026-05-13"},"CRUZ, EMA ISABELLA":{"1":"2026-05-11","2":"2026-05-11","3":""},"ROJAS, JAZMIN":{"1":"","2":"2026-04-09","3":"2026-05-08"},"REALES, LAUTARO":{"1":"","2":"2026-04-27","3":""},"SEGURA, VICTORIA":{"1":"2026-03-09","2":"2026-04-08","3":""},"SOTILLO CATALINA":{"1":"2026-03-15","2":"2026-04-09","3":""},"YAPURA, BAUTISTA":{"1":"2026-03-06","2":"2026-04-09","3":"2026-05-04"},"ROBLEDO MAXIMO":{"1":"2026-03-30","2":"2026-04-09","3":"2026-05-10"},"LAIME, DAIANA":{"1":"2026-03-04","2":"2026-04-08","3":"2026-05-04"},"ORELLANA, ORIANA":{"1":"2026-03-20","2":"2026-04-07","3":"2026-05-08"},"RICCO, TIZIANO":{"1":"2026-03-04","2":"2026-04-07","3":"2026-05-06"},"RODRIGUEZ, GENESIS":{"1":"2026-03-09","2":"2026-04-08","3":"2026-05-04"},"TOLABA, JEREMIAS":{"1":"2026-03-09","2":"2026-04-09","3":"2026-05-11"},"ALCALA BAUTISTA":{"1":"2026-03-06","2":"2026-04-07","3":"2026-05-07"},"MOLINA GUADALUPE":{"1":"","2":"","3":""},"CARRASCO, MATEO":{"1":"2026-03-04","2":"2026-04-01","3":"2026-05-05"},"CESPEDES PUPPI, JUAN EMILIO":{"1":"2026-03-03","2":"2026-04-08","3":"2026-05-05"},"CHOQUE JESUS GABRIEL":{"1":"2026-03-10","2":"2026-04-16","3":""},"GARCIA CARBAJAL, VALENTINO GABRIEL":{"1":"2026-03-31","2":"","3":""},"FLORES LUCAS":{"1":"2026-03-09","2":"2026-04-13","3":"2026-04-13"},"GERON CARMEN":{"1":"","2":"2026-04-14","3":""},"GUTIERREZ, EMMA":{"1":"2026-03-09","2":"2026-04-06","3":"2026-05-07"},"MONTES, LOLA":{"1":"2026-03-10","2":"2026-04-08","3":"2026-05-06"},"PARRILLA, VALENTINA":{"1":"2026-03-05","2":"2026-04-09","3":"2026-05-14"},"POSADAS, JEREMIAS":{"1":"2026-03-09","2":"2026-04-08","3":"2026-05-06"},"RIVERO, AGUSTIN":{"1":"2026-03-05","2":"2026-04-07","3":""},"SANGUEZO MIRANDA, LUZ":{"1":"2026-03-31","2":"2026-04-08","3":"2026-05-12"},"TERCERO, MATEO":{"1":"2026-04-06","2":"","3":""},"VEDIA, FELIPE":{"1":"2026-03-09","2":"2026-04-08","3":"2026-05-04"},"VELA, NAHIARA":{"1":"2026-03-09","2":"2026-04-09","3":""},"ZARATE FRANCESCA":{"1":"2026-04-09","2":"2026-04-09","3":""},"NERI SALVADOR":{"1":"2026-04-09","2":"2026-04-09","3":""},"CARMEN GUILLERMINA":{"1":"2026-04-09","2":"2026-04-09","3":""},"ABALOS, AYLEN":{"1":"2026-03-09","2":"","3":"2026-05-11"},"ACOSTA MIA":{"1":"2026-03-30","2":"2026-04-09","3":"2026-05-07"},"AGUILERA, MIA":{"1":"2026-03-02","2":"2026-04-01","3":""},"ANTONELLI, DONATO":{"1":"2026-03-10","2":"2026-04-09","3":""},"CAMPOS GIOVANI":{"1":"","2":"","3":""},"CASTRO, AGUSTIN":{"1":"2026-03-05","2":"2026-04-28","3":""},"GOMEZ, NAZARENO":{"1":"2026-03-09","2":"2026-04-06","3":"2026-05-04"},"GUTIERREZ, ZOEMI":{"1":"2026-03-10","2":"2026-04-10","3":"2026-05-10"},"PERALES, MARIA CECILIA":{"1":"2026-03-02","2":"2026-04-09","3":""},"PERCINO, NAHIARA":{"1":"2026-03-17","2":"2026-04-16","3":"2026-05-14"},"TOLABA, ESTEFANIA":{"1":"","2":"2026-04-27","3":""},"TOMASINI AGUSTIN":{"1":"2026-03-03","2":"2026-04-07","3":"2026-05-05"},"YURKINA, MISAEL":{"1":"2026-03-09","2":"2026-04-09","3":"2026-05-11"},"VARGAS THIAGO":{"1":"","2":"2026-04-09","3":""},"TAGLIOLI ANA":{"1":"2026-03-30","2":"2026-04-08","3":"2026-05-06"},"VILCA ESPERANZA":{"1":"2026-03-17","2":"2026-04-08","3":"2026-05-06"},"FACCHIN, OLIVIA":{"1":"2026-03-09","2":"2026-04-09","3":"2026-05-11"},"LOPEZ ESTEFANIA":{"1":"2026-04-09","2":"2026-04-09","3":""},"MANSILLA, ABRIL":{"1":"2026-03-10","2":"2026-03-31","3":""},"MONDAQUE SABRINA":{"1":"2026-03-09","2":"2026-04-08","3":"2026-05-06"},"REMENTERIA ISABEL":{"1":"2026-03-31","2":"2026-04-09","3":"2026-05-07"},"MOSA, TADEO":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-05"},"OROZCO, LAUTARO":{"1":"2026-03-06","2":"2026-04-07","3":"2026-05-07"},"ORTEGA MARCOS":{"1":"2026-04-20","2":"","3":""},"VILLANUEVA CARLOS":{"1":"2026-03-04","2":"2026-04-07","3":"2026-05-05"},"GUAYMAS ZERPA, CIRO":{"1":"2026-03-06","2":"2026-04-09","3":"2026-05-11"},"CABELLO ALMA":{"1":"","2":"2026-04-09","3":"2026-05-09"},"FIRME TIZIANO":{"1":"2026-03-30","2":"2026-04-09","3":"2026-05-04"},"CHAVEZ DI PAULI CATALINA":{"1":"2026-03-03","2":"2026-04-06","3":"2026-05-08"},"MAMANI, FELICITAS":{"1":"2026-03-19","2":"2026-04-20","3":""},"ALANCAY DEMIR":{"1":"","2":"2026-04-09","3":""},"RAMPULLA, GINO":{"1":"2026-03-09","2":"2026-04-06","3":"2026-05-08"},"ZERPA, MATHEO":{"1":"2026-03-10","2":"2026-04-07","3":"2026-05-07"},"APARICIO ROYANO NAHYARA":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-11"},"VILTE PAZ LORENA SOL":{"1":"2026-03-10","2":"2026-04-09","3":"2026-05-05"},"CORONEL LAUTARO":{"1":"2026-03-26","2":"2026-04-09","3":"2026-05-06"},"VILLANUEVA FRANCISCO":{"1":"2026-04-13","2":"2026-04-09","3":"2026-05-11"}};
@@ -267,8 +456,8 @@ async function cargarDatosIniciales() {
         if (n<=3 && p.c[n-1]) { estado='pagada'; fp=fa[String(n)]||''; mp=ma[String(n)]||0; }
         await q('INSERT INTO cuotas (alumno_id,numero_cuota,estado,fecha_pago,monto_pagado) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING', [alumno.id,n,estado,fp,mp]);
         if (estado==='pagada') {
-          const fecha = fp || `2026-0${mi+1}-01`;
-          await q('INSERT INTO pagos (fecha,alumno_id,alumno_nombre,curso,monto,concepto,medio,origen) SELECT $1,$2,a.nombre,a.curso,$3,$4,$5,$6 FROM alumnos a WHERE a.id=$2', [fecha,alumno.id,mp,`Cuota ${n} (${MESES_NOMBRE_ALL[n-1]} 2026)`,'Importado','Importado desde planilla']);
+          const fecha = fp || `${ANIO()}-0${mi+1}-01`;
+          await q('INSERT INTO pagos (fecha,alumno_id,alumno_nombre,curso,monto,concepto,medio,origen) SELECT $1,$2,a.nombre,a.curso,$3,$4,$5,$6 FROM alumnos a WHERE a.id=$2', [fecha,alumno.id,mp,`Cuota ${n} (${MESES_NOMBRE_ALL[n-1]} ${ANIO()})`,'Importado','Importado desde planilla']);
         }
       }
     }
@@ -422,8 +611,11 @@ app.post('/api/alumnos', async (req,res) => {
       return res.json({ ok: false, error: `Versión demo limitada a ${DEMO_MAX_ALUMNOS} alumnos` });
     }
   }
-  const {nombre,curso,cuits,precio_normal,precio_bonificado,telefono}=req.body;
-  const r=await q('INSERT INTO alumnos (nombre,curso,cuits,precio_normal,precio_bonificado,telefono) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',[nombre.trim().toUpperCase(),curso,cuits||'',precio_normal||0,precio_bonificado||0,telefono||'']);
+  const {nombre:nombreIn,apellidos:apIn,nombres:noIn,documento,curso,cuits,precio_normal,precio_bonificado,telefono}=req.body;
+  const sp=(apIn!==undefined&&String(apIn).trim())?{apellidos:String(apIn).trim().toUpperCase(),nombres:String(noIn||'').trim().toUpperCase()}:splitNombre(nombreIn);
+  const nombre=(apIn!==undefined&&String(apIn).trim())?componerNombre(sp.apellidos,sp.nombres):String(nombreIn||'');
+  const r=await q('INSERT INTO alumnos (nombre,apellidos,nombres,documento,curso,cuits,precio_normal,precio_bonificado,telefono,nombre_revisado) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',[nombre.trim().toUpperCase(),sp.apellidos,sp.nombres,String(documento||'').replace(/\D/g,''),curso,cuits||'',precio_normal||0,precio_bonificado||0,telefono||'',apIn!==undefined]);
+  await q('UPDATE alumnos SET persona_id=id WHERE id=$1',[r[0].id]);
   await generarCuotas(r[0].id);
   // Agregarlo también a la vigencia de precios más reciente, si existe — si no, un alumno
   // nuevo queda invisible en "Tabla de precios vigente" hasta que se cree la próxima vigencia.
@@ -437,15 +629,16 @@ app.post('/api/alumnos', async (req,res) => {
 // Vigencia que rige hoy: la más reciente cuya fecha "desde" ya pasó.
 async function vigenciaActual() {
   const hoy = new Date().toISOString().slice(0,10);
-  return await q1("SELECT id,desde FROM aranceles WHERE desde <= $1 ORDER BY desde DESC LIMIT 1", [hoy]);
+  // Si el año todavía no empezó (ninguna vigencia desde <= hoy), rige la primera del año.
+  return (await q1("SELECT id,desde FROM aranceles WHERE desde <= $1 ORDER BY desde DESC LIMIT 1", [hoy]))
+      || (await q1("SELECT id,desde FROM aranceles ORDER BY desde ASC LIMIT 1"));
 }
 
 // Mantiene alineados el precio "plano" del alumno y la fila de la vigencia que rige HOY
 // (aranceles_precios), que es la que usa la cuenta corriente. Sin esto, editar un alumno cambiaba
 // un valor y la cuenta corriente seguía leyendo el otro.
 async function sincronizarVigenciaActual(alumnoId, pn, pb) {
-  const hoy = new Date().toISOString().slice(0,10);
-  const v = await q1("SELECT id FROM aranceles WHERE desde <= $1 ORDER BY desde DESC LIMIT 1", [hoy]);
+  const v = await vigenciaActual();
   if (!v) return;
   const ex = await q1('SELECT id FROM aranceles_precios WHERE arancel_id=$1 AND alumno_id=$2', [v.id, alumnoId]);
   if (ex) await q('UPDATE aranceles_precios SET precio_normal=$1,precio_bonificado=$2 WHERE arancel_id=$3 AND alumno_id=$4', [pn, pb, v.id, alumnoId]);
@@ -454,12 +647,19 @@ async function sincronizarVigenciaActual(alumnoId, pn, pb) {
 }
 
 app.put('/api/alumnos/:id', async (req,res) => {
-  const {nombre,curso,cuits,precio_normal,precio_bonificado,telefono}=req.body;
+  const {nombre:nombreIn,apellidos:apIn,nombres:noIn,documento,curso,cuits,precio_normal,precio_bonificado,telefono}=req.body;
   const alumnoId=parseInt(req.params.id);
+  const conIdentidad = apIn!==undefined && String(apIn).trim();
+  const nombre = conIdentidad ? componerNombre(String(apIn).trim().toUpperCase(), String(noIn||'').trim().toUpperCase()) : String(nombreIn||'');
   const pb=parseFloat(precio_bonificado)||0;
   const pn=parseFloat(precio_normal)||0;
   const previo = await q1('SELECT precio_normal,precio_bonificado FROM alumnos WHERE id=$1',[alumnoId]);
   await q('UPDATE alumnos SET nombre=$1,curso=$2,cuits=$3,precio_normal=$4,precio_bonificado=$5,telefono=$6 WHERE id=$7',[nombre.trim().toUpperCase(),curso,cuits||'',pn,pb,telefono||'',alumnoId]);
+  if (conIdentidad) {
+    const actual = await q1('SELECT nombre_original, nombre FROM alumnos WHERE id=$1',[alumnoId]);
+    await q('UPDATE alumnos SET apellidos=$1,nombres=$2,documento=$3,nombre_revisado=TRUE WHERE id=$4',[String(apIn).trim().toUpperCase(),String(noIn||'').trim().toUpperCase(),String(documento||'').replace(/\D/g,''),alumnoId]);
+    await q('UPDATE pagos SET alumno_nombre=$1 WHERE alumno_id=$2',[nombre.trim().toUpperCase(),alumnoId]);
+  }
   if (!previo || parseFloat(previo.precio_normal)!==pn || parseFloat(previo.precio_bonificado)!==pb) await sincronizarVigenciaActual(alumnoId, pn, pb);
   
   // Recalcular estado de cuotas según nuevo precio
@@ -780,7 +980,7 @@ async function resincronizarAlumnoDesdeConceptos(alumnoId, alumno, vencimientos)
   }
   // Limpieza: sacar cuotas de meses que todavia no llegaron y quedaron en $0 (restos de
   // una resincronizacion anterior, ej. una corrida con una version vieja del motor)
-  const mesActualLimpieza = new Date().getMonth();
+  const mesActualLimpieza = mesDelAnio();
   for (let n=1;n<=10;n++) {
     if (MESES_IDX[n-1] > mesActualLimpieza) {
       await q('DELETE FROM cuotas WHERE alumno_id=$1 AND numero_cuota=$2 AND monto_pagado<=0', [alumnoId, n]);
@@ -978,7 +1178,7 @@ app.get('/api/auditoria/cuotas-vs-motor', async (req, res) => {
     const vencimientos = await getVencimientos();
     const mapPagos = await pagosPorAlumno(alumnos.map(a=>a.id));
     const todasCuotas = await q('SELECT * FROM cuotas WHERE alumno_id=ANY($1)', [alumnos.map(a=>a.id)]);
-    const mesActual = new Date().getMonth();
+    const mesActual = mesDelAnio();
     const hallazgos = [];
     for (const al of alumnos) {
       const pagos = mapPagos[al.id] || [];
@@ -1167,7 +1367,7 @@ async function resincronizarAlumnoPorFecha(alumnoId, alumno, vencimientos) {
   }
   // Limpieza: sacar cuotas de meses que todavia no llegaron y quedaron en $0 (restos de
   // una resincronizacion anterior, ej. una corrida con una version vieja del motor)
-  const mesActualLimpieza = new Date().getMonth();
+  const mesActualLimpieza = mesDelAnio();
   for (let n=1;n<=10;n++) {
     if (MESES_IDX[n-1] > mesActualLimpieza) {
       await q('DELETE FROM cuotas WHERE alumno_id=$1 AND numero_cuota=$2 AND monto_pagado<=0', [alumnoId, n]);
@@ -1247,7 +1447,7 @@ app.post('/api/cobro', async (req,res) => {
         nuevoEstado = 'pendiente';
         restante = 0;
       }
-      const label = `Cuota ${numC} (${MESES_NOMBRE_ALL[numC-1]} 2026)${esGratis?' (GRATIS)':''}`;
+      const label = `Cuota ${numC} (${MESES_NOMBRE_ALL[numC-1]} ${ANIO()})${esGratis?' (GRATIS)':''}`;
       if(cuotaExistente){
         await q('UPDATE cuotas SET estado=$1,fecha_pago=$2,monto_pagado=$3 WHERE alumno_id=$4 AND numero_cuota=$5',[nuevoEstado,fechaPago,nuevoMonto,alumnoId,numC]);
       } else {
@@ -1383,7 +1583,7 @@ async function aplicarPagoYCrearCuotas(alumnoId, alumno, monto, fechaPago, venci
   
   // Ordenar: primero pendientes anteriores a objetivo, luego desde objetivo
   // Excluir cuotas cuyo mes aún no llegó (futuras)
-  const mesActualPago = new Date().getMonth(); // mes actual 0-based
+  const mesActualPago = mesDelAnio(); // mes actual 0-based
   const pendientesAntes = [];
   const desdeObj = [];
   for (let n=1; n<=10; n++) {
@@ -1438,7 +1638,7 @@ async function aplicarPagoYCrearCuotas(alumnoId, alumno, monto, fechaPago, venci
       restante = 0;
     }
     
-    const label = `Cuota ${n} (${MESES_NOMBRE_ALL[n-1]} 2026)${esGratis?' (GRATIS)':''}`;
+    const label = `Cuota ${n} (${MESES_NOMBRE_ALL[n-1]} ${ANIO()})${esGratis?' (GRATIS)':''}`;
     
     if (estado[n].existe) {
       // Si ya tenía monto pagado de un pago anterior, conservar la fecha anterior para el monto previo
@@ -1505,7 +1705,7 @@ async function aplicarPagoConSaldo(alumnoId, alumno, monto, fecha, origen, venci
     }
   }
 
-  const mesActualPagoCS = new Date().getMonth(); // mes actual 0-based
+  const mesActualPagoCS = mesDelAnio(); // mes actual 0-based
   const todasPendientes = (await q('SELECT * FROM cuotas WHERE alumno_id=$1 AND estado=$2 ORDER BY numero_cuota', [alumnoId, 'pendiente']))
     .filter(c => MESES_IDX[c.numero_cuota - 1] <= mesActualPagoCS); // excluir cuotas futuras
   let restante = monto;
@@ -1540,14 +1740,14 @@ async function aplicarPagoConSaldo(alumnoId, alumno, monto, fecha, origen, venci
     if (precio === 0 || restante >= saldoCuota) {
       // Pago completo de la cuota
       await q('UPDATE cuotas SET estado=$1,fecha_pago=$2,monto_pagado=$3 WHERE id=$4', ['pagada', fecha, precio, c.id]);
-      conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota-1]} 2026)${esGratis?' (GRATIS)':''}${c.numero_cuota < (cuotaObjetivo||1) ? ' [cuota anterior]' : ''}`);
+      conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota-1]} ${ANIO()})${esGratis?' (GRATIS)':''}${c.numero_cuota < (cuotaObjetivo||1) ? ' [cuota anterior]' : ''}`);
       restante -= saldoCuota;
     } else {
       // Pago parcial
       const nuevoAbonado = yaAbonado + restante;
       const saldoPendiente = precio - nuevoAbonado;
       await q('UPDATE cuotas SET estado=$1,fecha_pago=$2,monto_pagado=$3 WHERE id=$4', ['pendiente', fecha, nuevoAbonado, c.id]);
-      conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota-1]} 2026) — pago parcial $${nuevoAbonado.toLocaleString('es-AR')}, saldo pendiente $${saldoPendiente.toLocaleString('es-AR')}`);
+      conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota-1]} ${ANIO()}) — pago parcial $${nuevoAbonado.toLocaleString('es-AR')}, saldo pendiente $${saldoPendiente.toLocaleString('es-AR')}`);
       restante = 0;
     }
   }
@@ -1757,8 +1957,8 @@ app.post('/api/backfill-pagos', async (req,res) => {
   for(const c of cuotas) {
     const existe=await q1('SELECT id FROM pagos WHERE alumno_id=$1 AND concepto LIKE $2',[c.alumno_id,`%Cuota ${c.numero_cuota}%`]);
     if(!existe){
-      const fecha=c.fecha_pago||`2026-0${MESES_IDX[c.numero_cuota-1]+1}-01`;
-      await q('INSERT INTO pagos (fecha,alumno_id,alumno_nombre,curso,monto,concepto,medio,origen) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',[fecha,c.alumno_id,c.nombre,c.curso,parseFloat(c.monto_pagado)||parseFloat(c.precio_bonificado),`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota-1]} 2026)`,'Importado','Importado desde planilla']);
+      const fecha=c.fecha_pago||`${ANIO()}-0${MESES_IDX[c.numero_cuota-1]+1}-01`;
+      await q('INSERT INTO pagos (fecha,alumno_id,alumno_nombre,curso,monto,concepto,medio,origen) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',[fecha,c.alumno_id,c.nombre,c.curso,parseFloat(c.monto_pagado)||parseFloat(c.precio_bonificado),`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota-1]} ${ANIO()})`,'Importado','Importado desde planilla']);
       insertados++;
     }
   }
@@ -1777,7 +1977,7 @@ app.get('/api/deuda-periodo', async (req, res) => {
     if (numeroCuota < 1) return res.json({ ok: true, deuda: 0, alumnos_deudores: 0, descripcion: 'Mes fuera del período lectivo' });
     const alumnos = await q('SELECT * FROM alumnos WHERE activo=TRUE');
     const venc = await getVencimientos();
-    const mesActual = new Date().getMonth();
+    const mesActual = mesDelAnio();
     const mapPagos = await pagosPorAlumno(alumnos.map(a=>a.id));
     // Misma fuente que el Reporte de deuda: lo que falta de ESA cuota para cada alumno
     let deudaTotal = 0, deudores = 0;
@@ -1830,7 +2030,7 @@ async function calcularFilaReporte(a, pagosAlumno, vencimientos, mesActual) {
 
   // Cuota 10 gratis: las 9 anteriores cerradas, y ninguna por encima del bonificado.
   let c10g = false;
-  if (res) {
+  if (res && await cuota10Activa()) {
     c10g = true;
     for (let n=1;n<=9;n++) {
       const r = R(n);
@@ -1910,7 +2110,7 @@ async function pagosPorAlumno(ids) {
 
 app.get('/api/reporte', async (req,res) => {
   const alumnos=await q('SELECT * FROM alumnos WHERE activo=TRUE ORDER BY nombre');
-  const mesActual=new Date().getMonth();
+  const mesActual=mesDelAnio();
   const vencimientosReporte=await getVencimientos();
   const mapPagos=await pagosPorAlumno(alumnos.map(a=>a.id));
   const resultado=[];
@@ -1953,7 +2153,7 @@ app.post('/api/bonificar', async (req, res) => {
     await q('INSERT INTO cuotas (alumno_id, numero_cuota, estado, fecha_pago, monto_pagado) VALUES ($1,$2,$3,$4,$5)',
       [alumnoId, numCuota, 'pagada', fecha, 0]);
   }
-  const concepto = `Cuota ${numCuota} (${MESES_NOMBRE_ALL[numCuota-1]} 2026) — Bonificada${motivo ? ': ' + motivo : ''}`;
+  const concepto = `Cuota ${numCuota} (${MESES_NOMBRE_ALL[numCuota-1]} ${ANIO()}) — Bonificada${motivo ? ': ' + motivo : ''}`;
   await q('INSERT INTO pagos (fecha,alumno_id,alumno_nombre,curso,monto,concepto,medio,origen) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
     [fecha, alumnoId, alumno.nombre, alumno.curso, monto, concepto, 'Bonificación', 'Bonificación manual']);
   await recalcularSaldoFavor(alumnoId);
@@ -1964,6 +2164,7 @@ app.post('/api/bonificar', async (req, res) => {
 // gratis pagando la 9 antes de su vencimiento. Incluye a los que ya la pagaron a término (ya ganada).
 async function candidatosCuota10(alumnos, mapPagos, vencimientos) {
   const filas = [];
+  if (!(await cuota10Activa())) return filas;
   const hoy = new Date();
   const [dv,mv,yv] = String(vencimientos[8]||'').split('/');
   const dVenc9 = new Date(parseInt(yv), parseInt(mv)-1, parseInt(dv), 23,59,59);
@@ -2018,7 +2219,7 @@ app.get('/api/corregir-bonificacion/:pagoId/:cuota', async (req, res) => {
     if (!pago) return res.json({ ok:false, error:'Pago no encontrado' });
     if (pago.medio !== 'Bonificación') return res.json({ ok:false, error:'Ese pago no es una bonificación' });
     const antes = pago.concepto;
-    const nuevo = String(antes).replace(/cuota\s+\d+\s*\([^)]*\)/i, `Cuota ${cuota} (${MESES_NOMBRE_ALL[cuota-1]} 2026)`);
+    const nuevo = String(antes).replace(/cuota\s+\d+\s*\([^)]*\)/i, `Cuota ${cuota} (${MESES_NOMBRE_ALL[cuota-1]} ${ANIO()})`);
     if (nuevo === antes) return res.json({ ok:false, error:'No pude reescribir el concepto', concepto:antes });
     await q('UPDATE pagos SET concepto=$1 WHERE id=$2', [nuevo, pago.id]);
     await recalcularSaldoFavor(pago.alumno_id);
@@ -2069,7 +2270,7 @@ app.post('/api/reimputar', async (req,res) => {
 
   // Actualizar el texto del pago que menciona la cuota origen para reflejar el nuevo número
   const pago=await q1('SELECT * FROM pagos WHERE alumno_id=$1 AND concepto ~ $2 ORDER BY id DESC LIMIT 1',[alumnoId,`Cuota ${cuotaOrigen}( |,|\\()`]);
-  if(pago){await q('UPDATE pagos SET concepto=$1 WHERE id=$2',[pago.concepto.replace(`Cuota ${cuotaOrigen} (${MESES_NOMBRE_ALL[cuotaOrigen-1]} 2026)`,`Cuota ${cuotaDestino} (${MESES_NOMBRE_ALL[cuotaDestino-1]} 2026)`),pago.id]);}
+  if(pago){await q('UPDATE pagos SET concepto=$1 WHERE id=$2',[pago.concepto.replace(`Cuota ${cuotaOrigen} (${MESES_NOMBRE_ALL[cuotaOrigen-1]} ${ANIO()})`,`Cuota ${cuotaDestino} (${MESES_NOMBRE_ALL[cuotaDestino-1]} ${ANIO()})`),pago.id]);}
   await recalcularSaldoFavor(alumnoId);
   res.json({ok:true});
 });
@@ -2078,8 +2279,7 @@ app.post('/api/reimputar', async (req,res) => {
 // ?reparar=plano  -> deja la vigencia igual al precio del alumno
 // ?reparar=vigencia -> deja el precio del alumno igual a la vigencia
 app.get('/api/auditoria/precios', async (req,res) => {
-  const hoy = new Date().toISOString().slice(0,10);
-  const v = await q1("SELECT id,desde FROM aranceles WHERE desde <= $1 ORDER BY desde DESC LIMIT 1", [hoy]);
+  const v = await vigenciaActual();
   if (!v) return res.json({ok:false,error:'No hay vigencia vigente'});
   const filas = await q(`SELECT a.id,a.nombre,a.precio_especial,a.precio_normal AS an,a.precio_bonificado AS ab,ap.precio_normal AS vn,ap.precio_bonificado AS vb
     FROM alumnos a LEFT JOIN aranceles_precios ap ON ap.alumno_id=a.id AND ap.arancel_id=$1 WHERE a.activo=TRUE ORDER BY a.nombre`, [v.id]);
@@ -2164,7 +2364,7 @@ app.put('/api/aranceles/:id/cursos', async (req,res) => {
     if(esActualC) await q('UPDATE alumnos SET precio_normal=$1,precio_bonificado=$2 WHERE id=$3',[precio_normal,precio_bonificado,a.id]);
     await q('UPDATE aranceles_precios SET precio_normal=$1,precio_bonificado=$2 WHERE arancel_id=$3 AND alumno_id=$4',[precio_normal,precio_bonificado,req.params.id,a.id]);
     if(desde_cuota && desde_cuota!=='ninguna') {
-      const desdeCuota=desde_cuota==='futuras'?(new Date().getMonth()+1):parseInt(desde_cuota);
+      const desdeCuota=desde_cuota==='futuras'?(mesDelAnio()+1):parseInt(desde_cuota);
       await q('UPDATE cuotas SET monto_pagado=$1 WHERE alumno_id=$2 AND estado=$3 AND numero_cuota>=$4',[precio_normal,a.id,'pendiente',desdeCuota]);
     }
   }
@@ -2472,7 +2672,7 @@ app.get('/api/reaplicar-pagos-banco', async (req,res) => {
       if (restante >= precio) {
         await q('UPDATE cuotas SET estado=$1,fecha_pago=$2,monto_pagado=$3 WHERE id=$4',
           ['pagada', pago.fecha, precio, c.id]);
-        conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota-1]} 2026)`);
+        conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota-1]} ${ANIO()})`);
         restante -= precio;
       }
     }
@@ -2516,12 +2716,12 @@ app.post('/api/alumno/:id/aplicar-saldo', async (req, res) => {
       if (falta <= 0) continue;
       if (saldo >= falta) {
         await q('UPDATE cuotas SET estado=$1,fecha_pago=$2,monto_pagado=$3 WHERE id=$4', ['pagada', hoy, precio, c.id]);
-        conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota - 1]} 2026)`);
+        conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota - 1]} ${ANIO()})`);
         saldo -= falta;
       } else {
         const nuevoMonto = yaAbonado + saldo;
         await q('UPDATE cuotas SET monto_pagado=$1,fecha_pago=$2 WHERE id=$3', [nuevoMonto, hoy, c.id]);
-        conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota - 1]} 2026) — pago parcial $${nuevoMonto.toLocaleString('es-AR')}`);
+        conceptos.push(`Cuota ${c.numero_cuota} (${MESES_NOMBRE_ALL[c.numero_cuota - 1]} ${ANIO()}) — pago parcial $${nuevoMonto.toLocaleString('es-AR')}`);
         saldo = 0;
       }
     }
@@ -2559,7 +2759,7 @@ app.post('/api/generar-cuotas-faltantes', async (req, res) => {
     const alumnos = await q('SELECT * FROM alumnos WHERE activo=TRUE');
     const vencimientos = await getVencimientos();
     const hoy = new Date();
-    const mesActual = hoy.getMonth(); // 0-based
+    const mesActual = mesDelAnio(hoy); // 0-based
     let creadas = 0;
     const detalle = [];
 
@@ -2754,7 +2954,7 @@ app.get('/api/aplicar-saldos-pendientes', async (req,res) => {
         [a.id]
       );
       if (ultimoPago) {
-        const nuevoConc = ultimoPago.concepto + ', ' + cuotasAplicadas.map(n=>`Cuota ${n} (${MESES_NOMBRE_ALL[n-1]} 2026)`).join(', ');
+        const nuevoConc = ultimoPago.concepto + ', ' + cuotasAplicadas.map(n=>`Cuota ${n} (${MESES_NOMBRE_ALL[n-1]} ${ANIO()})`).join(', ');
         await q('UPDATE pagos SET concepto=$1 WHERE id=$2',[nuevoConc, ultimoPago.id]);
       }
       corregidos++;
@@ -2966,6 +3166,9 @@ async function setUltimoBackupFecha(fecha) {
 }
 
 async function ejecutarBackupSiNecesario() {
+  return enAnio(_anioDefault, ejecutarBackupSiNecesarioAnio);
+}
+async function ejecutarBackupSiNecesarioAnio() {
   const hoyAR = new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' });
   const ultimoBackup = await getUltimoBackupFecha();
   if (ultimoBackup === hoyAR) return; // ya se hizo hoy
@@ -2977,10 +3180,13 @@ async function ejecutarBackupSiNecesario() {
 }
 
 async function generarCuotasFaltantesInterno() {
+  for (const a of aniosConocidos) await enAnio(a, generarCuotasFaltantesAnio);
+}
+async function generarCuotasFaltantesAnio() {
   const alumnos = await q('SELECT * FROM alumnos WHERE activo=TRUE');
   const vencimientos = await getVencimientos();
   const hoy = new Date();
-  const mesActual = hoy.getMonth();
+  const mesActual = mesDelAnio(hoy);
   let creadas = 0;
   for (const alumno of alumnos) {
     const cuotasExist = await q('SELECT numero_cuota FROM cuotas WHERE alumno_id=$1', [alumno.id]);
@@ -3096,7 +3302,7 @@ app.post('/api/admin/verificar-codigo', (req, res) => {
 });
 
 app.get('/api/admin/stats', async (req, res) => {
-  const mesActual = new Date().getMonth(); // 0-based
+  const mesActual = mesDelAnio(); // 0-based
   const dia = new Date().getDate();
   const [totalAlumnosQ, totalPagos, porMedio, porCurso] = await Promise.all([
     q1('SELECT COUNT(*) as n FROM alumnos WHERE activo=TRUE'),
