@@ -597,6 +597,7 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
           <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
             <div class="fg" style="margin:0"><label>Año nuevo</label><input type="number" id="anio-nuevo" style="width:110px" placeholder="2027"></div>
             <div class="fg" style="margin:0"><label>Copiar alumnos de</label><select id="anio-origen" style="width:110px"></select></div>
+            <div class="fg" style="margin:0"><label>Alumnos</label><select id="anio-copiar" style="width:230px"><option value="1">Copiar los alumnos activos</option><option value="0">No copiar (empezar sin alumnos)</option></select></div>
             <button class="btn bpb" onclick="abrirAnioNuevo()" style="font-size:12px">Abrir año</button>
           </div>
         </div>
@@ -1226,8 +1227,9 @@ async function anioPorDefecto(a){
 async function abrirAnioNuevo(){
   var a=parseInt(document.getElementById('anio-nuevo').value,10),o=parseInt(document.getElementById('anio-origen').value,10);
   if(!a){toast('Indicá el año nuevo','e');return;}
-  if(!confirm('Abrir el año '+a+' copiando los alumnos activos de '+o+'?\n\nLos datos de '+o+' no se modifican.'))return;
-  var r=await api('POST','/api/anios/abrir',{anio:a,origen:o});
+  var copiar=document.getElementById('anio-copiar').value==='1';
+  if(!confirm('Abrir el año '+a+' tomando cursos, valores de cuota y configuración de '+o+(copiar?', y copiando sus alumnos activos?':', SIN copiar alumnos?')+'\n\nLos datos de '+o+' no se modifican.'))return;
+  var r=await api('POST','/api/anios/abrir',{anio:a,origen:o,copiarAlumnos:copiar});
   if(!r||!r.ok){toast((r&&r.error)||'No se pudo abrir el año','e');return;}
   toast('Año '+a+' abierto con '+r.alumnos+' alumnos','s');
   if(confirm('Año '+a+' listo. ¿Cambiar a ese año ahora?')){seleccionarAnio(a);}else{cargarAniosAdmin();}
@@ -1332,7 +1334,20 @@ async function guardarAlumno(){
   var cuits=document.getElementById('ma-cuits').value.trim();
   var tel=document.getElementById('ma-tel').value.trim();
   if(!apellidos||!curso){toast('Completá apellido y curso','e');return;}
-  var r=await api('POST','/api/alumnos',{apellidos,nombres,documento,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel});
+  var personaId=null;
+  try{
+    var pv=await api('GET','/api/alumnos/previos?documento='+encodeURIComponent(documento)+'&apellidos='+encodeURIComponent(apellidos)+'&nombres='+encodeURIComponent(nombres));
+    if(pv&&pv.ok&&pv.previos&&pv.previos.length){
+      var p=pv.previos[0];
+      var msg='Este alumno ya existe en '+p.anio+' (coincide por '+p.coincide+'):\n\n'+p.nombre+(p.documento?' · DNI '+p.documento:'')+' · '+p.curso+'\nCUIT/CUIL de pago: '+(p.cuits||'(sin datos)')+(p.telefono?'\nTeléfono: '+p.telefono:'')+'\n\n¿Importar el CUIT/CUIL de pago y el teléfono de '+p.anio+'?\n\nAceptar = importar y vincular con el alumno de '+p.anio+'\nCancelar = crearlo sin importar datos';
+      if(confirm(msg)){
+        if(!cuits)cuits=p.cuits||'';
+        if(!tel)tel=p.telefono||'';
+        personaId=p.persona_id||null;
+      }
+    }
+  }catch(e){}
+  var r=await api('POST','/api/alumnos',{apellidos,nombres,documento,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel,persona_id:personaId});
   if(!r||!r.ok){toast(r&&r.error?r.error:'Error al guardar','e');return;}
   cerrarM('m-alum');cargarAlumnos();toast('Alumno agregado','s');
 }
