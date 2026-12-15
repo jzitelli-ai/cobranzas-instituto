@@ -735,13 +735,15 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
       <div class="fg"></div>
     </div>
     <div class="r2">
-      <div class="fg"><label>Curso</label><select id="ma-curso" onchange="autocompletarPrecioCurso()"></select></div>
+      <div class="fg"><label>Curso</label><select id="ma-curso" onchange="autocompletarPrecioCurso();famUI('ma')"></select></div>
       <div class="fg"><label>Precio normal ($)</label><input type="number" id="ma-pnormal" placeholder="0"></div>
     </div>
     <div class="r2">
       <div class="fg"><label>Precio bonificado ($)</label><input type="number" id="ma-pbonif" placeholder="0"></div>
       <div class="fg"><label>CUITs (separados por coma)</label><input type="text" id="ma-cuits" inputmode="numeric" placeholder="20123456789"><div style="font-size:10px;color:var(--m);margin-top:3px">Solo números sin puntos ni guiones. Ej: 27056276675</div></div>
     </div>
+    <div class="fg" style="margin-bottom:8px"><label style="display:flex;align-items:center;gap:7px;text-transform:none;letter-spacing:0;font-weight:600;font-size:12.5px;margin:0"><input type="checkbox" id="ma-esp" style="width:auto;margin:0"> Precio especial</label><div style="font-size:10.5px;color:var(--m);margin-top:3px">Si está marcado, el precio de este alumno NO cambia cuando se actualizan los precios de su curso. Usalo para becas, convenios o precios pactados.</div></div>
+    <div id="ma-fam" style="display:none" class="fg"><label>Integrantes de la familia (uno por línea: Apellido, Nombre, DNI)</label><textarea id="ma-integrantes" rows="3" placeholder="PEREZ, ANA, 40123456&#10;PEREZ, LUCAS, 42987654" style="width:100%;padding:8px 10px;border:1px solid var(--b);border-radius:var(--rs);font-size:12.5px;font-family:inherit"></textarea><div style="font-size:10.5px;color:var(--m);margin-top:3px">La familia se cobra como una sola cuenta: cargá arriba el precio total y acá el detalle de los hermanos. El DNI de arriba puede ser el del responsable o quedar vacío.</div></div>
     <div id="ma-precio-info" style="font-size:11px;color:var(--s);margin-bottom:6px;display:none">✓ Precio autocargado desde la tabla de aranceles vigente. Modificalo si tiene precio especial.</div>
     <div class="fg"><label>Telefono WhatsApp (sin 0 ni 15, ej: 3874123456)</label><input type="text" id="ma-tel" inputmode="numeric" placeholder="3874123456"></div>
     <div class="modal-btns">
@@ -763,13 +765,15 @@ mark{background:var(--wl);border-radius:2px;padding:0 1px}
       <div class="fg"></div>
     </div>
     <div class="r2">
-      <div class="fg"><label>Curso</label><select id="ea-curso"></select></div>
+      <div class="fg"><label>Curso</label><select id="ea-curso" onchange="famUI('ea')"></select></div>
       <div class="fg"><label>Precio normal ($)</label><input type="number" id="ea-pnormal"></div>
     </div>
     <div class="r2">
       <div class="fg"><label>Precio bonificado ($)</label><input type="number" id="ea-pbonif"></div>
       <div class="fg"><label>CUITs (separados por coma)</label><input type="text" id="ea-cuits" inputmode="numeric" placeholder="20123456789"><div style="font-size:10px;color:var(--m);margin-top:3px">Ingresá solo números, sin puntos ni guiones. Ej: 27056276675</div></div>
     </div>
+    <div class="fg" style="margin-bottom:8px"><label style="display:flex;align-items:center;gap:7px;text-transform:none;letter-spacing:0;font-weight:600;font-size:12.5px;margin:0"><input type="checkbox" id="ea-esp" style="width:auto;margin:0"> Precio especial</label><div style="font-size:10.5px;color:var(--m);margin-top:3px">Si está marcado, el precio de este alumno NO cambia cuando se actualizan los precios de su curso. Usalo para becas, convenios o precios pactados.</div></div>
+    <div id="ea-fam" style="display:none" class="fg"><label>Integrantes de la familia (uno por línea: Apellido, Nombre, DNI)</label><textarea id="ea-integrantes" rows="3" placeholder="PEREZ, ANA, 40123456&#10;PEREZ, LUCAS, 42987654" style="width:100%;padding:8px 10px;border:1px solid var(--b);border-radius:var(--rs);font-size:12.5px;font-family:inherit"></textarea><div style="font-size:10.5px;color:var(--m);margin-top:3px">La familia se cobra como una sola cuenta: cargá arriba el precio total y acá el detalle de los hermanos. El DNI de arriba puede ser el del responsable o quedar vacío.</div></div>
     <div class="fg"><label>Telefono WhatsApp (sin 0 ni 15, ej: 3874123456)</label><input type="text" id="ea-tel" inputmode="numeric" placeholder="3874123456"><div style="font-size:10px;color:var(--m);margin-top:3px">Solo números. Ej: 3874123456</div></div>
     <input type="hidden" id="ea-id">
     <div class="modal-btns">
@@ -1190,6 +1194,12 @@ async function cargarPreciosCursosVigente(){
   } catch(e){}
 }
 
+// Muestra el cuadro de integrantes solo para el curso FAMILIA; una familia siempre tiene precio propio.
+function famUI(p){
+  var fam=document.getElementById(p+'-curso').value==='FAMILIA';
+  document.getElementById(p+'-fam').style.display=fam?'block':'none';
+  if(fam)document.getElementById(p+'-esp').checked=true;
+}
 function autocompletarPrecioCurso(){
   var curso=document.getElementById('ma-curso').value;
   var info=document.getElementById('ma-precio-info');
@@ -1291,7 +1301,7 @@ function filtrarAlumnos(){
     var activo=a.activo===1||a.activo===true||a.activo==='1';
     if(estado==='baja'&&activo)return false;
     if(estado!=='baja'&&!activo)return false;
-    if(q&&(a.nombre||'').toLowerCase().indexOf(q)<0&&String(a.documento||'').indexOf(q)<0)return false;
+    if(q&&(a.nombre||'').toLowerCase().indexOf(q)<0&&String(a.documento||'').indexOf(q)<0&&String(a.integrantes||'').toLowerCase().indexOf(q)<0)return false;
     if(curso&&a.curso!==curso)return false;
     return true;
   });
@@ -1299,7 +1309,7 @@ function filtrarAlumnos(){
   var h='<thead><tr><th>Alumno</th><th>DNI</th><th>Curso</th><th>CUITs</th><th>P. Normal</th><th>P. Bonificado</th><th>Estado</th><th></th></tr></thead><tbody>';
   lista.forEach(function(a){
     var activo=a.activo===1||a.activo===true||a.activo==='1';
-    h+='<tr><td style="font-weight:500">'+a.nombre+(activo?'':'<span class="tag-inactivo">BAJA</span>')+'</td>'+
+    h+='<tr><td style="font-weight:500">'+a.nombre+(activo?'':'<span class="tag-inactivo">BAJA</span>')+(a.precio_especial?' <span class="badge bp" style="font-size:9.5px">ESPECIAL</span>':'')+(a.integrantes?'<div style="font-size:10.5px;color:var(--m);font-weight:400;white-space:pre-line">'+String(a.integrantes).replace(/</g,'&lt;')+'</div>':'')+'</td>'+
       '<td style="font-size:11px;color:var(--m)">'+(a.documento||'—')+'</td>'+
       '<td><span class="badge bp" style="font-size:10px">'+a.curso+'</span></td>'+
       '<td style="font-size:10.5px;color:var(--m)">'+((a.cuits||'—').slice(0,25))+'</td>'+
@@ -1320,7 +1330,9 @@ function abrirModalNuevoAlumno(){
   document.getElementById('ma-pnormal').value='';
   document.getElementById('ma-pbonif').value='';
   document.getElementById('ma-cuits').value='';
+  document.getElementById('ma-esp').checked=false;document.getElementById('ma-integrantes').value='';
   if(_cursos.length>0)document.getElementById('ma-curso').value=_cursos[0].nombre;
+  famUI('ma');
   abrirM('m-alum');
 }
 
@@ -1347,7 +1359,7 @@ async function guardarAlumno(){
       }
     }
   }catch(e){}
-  var r=await api('POST','/api/alumnos',{apellidos,nombres,documento,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel,persona_id:personaId});
+  var r=await api('POST','/api/alumnos',{apellidos,nombres,documento,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel,persona_id:personaId,precio_especial:document.getElementById('ma-esp').checked,integrantes:document.getElementById('ma-integrantes').value});
   if(!r||!r.ok){toast(r&&r.error?r.error:'Error al guardar','e');return;}
   cerrarM('m-alum');cargarAlumnos();toast('Alumno agregado','s');
 }
@@ -1362,7 +1374,9 @@ function abrirEditAlumno(a){
   // Forzar como string para evitar formateo numérico
   document.getElementById('ea-cuits').value=String(a.cuits||'');
   document.getElementById('ea-tel').value=String(a.telefono||'');
-  setTimeout(function(){document.getElementById('ea-curso').value=a.curso;},50);
+  document.getElementById('ea-esp').checked=!!a.precio_especial;
+  document.getElementById('ea-integrantes').value=a.integrantes||'';
+  setTimeout(function(){document.getElementById('ea-curso').value=a.curso;famUI('ea');if(a.precio_especial)document.getElementById('ea-esp').checked=true;},50);
   abrirM('m-edit-alum');
 }
 
@@ -1377,7 +1391,7 @@ async function guardarEdicionAlumno(){
   var cuits=document.getElementById('ea-cuits').value.trim();
   var tel=document.getElementById('ea-tel').value.trim();
   if(!apellidos){toast('Falta el apellido','e');return;}
-  await api('PUT','/api/alumnos/'+id,{apellidos,nombres,documento,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel});
+  await api('PUT','/api/alumnos/'+id,{apellidos,nombres,documento,curso,cuits,precio_normal:pn,precio_bonificado:pb,telefono:tel,precio_especial:document.getElementById('ea-esp').checked,integrantes:document.getElementById('ea-integrantes').value});
   cerrarM('m-edit-alum');cargarAlumnos();toast('Alumno actualizado','s');
 }
 
