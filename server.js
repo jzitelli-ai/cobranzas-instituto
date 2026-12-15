@@ -254,6 +254,7 @@ async function migrarIdentidad() {
   await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS persona_id INTEGER");
   await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS nombre_revisado BOOLEAN DEFAULT FALSE");
   await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS nombre_original TEXT");
+  await q("ALTER TABLE alumnos ADD COLUMN IF NOT EXISTS integrantes TEXT DEFAULT ''");
   await q("UPDATE alumnos SET persona_id=id WHERE persona_id IS NULL");
   const sin = await q("SELECT id,nombre FROM alumnos WHERE apellidos IS NULL");
   for (const a of sin) {
@@ -278,10 +279,10 @@ async function abrirAnio(anio, origen, copiarAlumnos = true) {
     await client.query(`CREATE TRIGGER trg_recalcular_saldo_favor AFTER INSERT OR UPDATE ON ${dst}.cuotas FOR EACH ROW EXECUTE FUNCTION public.fn_recalcular_saldo_favor()`);
     await client.query(`INSERT INTO ${dst}.cursos (nombre,activo) SELECT nombre,activo FROM ${src}.cursos`);
     const arOrigen = (await client.query(`SELECT id FROM ${src}.aranceles ORDER BY desde DESC LIMIT 1`)).rows[0];
-    const cols = 'nombre,apellidos,nombres,documento,persona_id,nombre_revisado,nombre_original,curso,cuits,precio_normal,precio_bonificado,activo,telefono,precio_especial,saldo_favor,metodo_resolucion';
+    const cols = 'nombre,apellidos,nombres,documento,persona_id,nombre_revisado,nombre_original,curso,cuits,precio_normal,precio_bonificado,activo,telefono,precio_especial,saldo_favor,metodo_resolucion,integrantes';
     const sel = `a.nombre,a.apellidos,a.nombres,a.documento,COALESCE(a.persona_id,a.id),a.nombre_revisado,a.nombre_original,a.curso,a.cuits,` +
       (arOrigen ? `COALESCE(ap.precio_normal,a.precio_normal),COALESCE(ap.precio_bonificado,a.precio_bonificado)` : `a.precio_normal,a.precio_bonificado`) +
-      `,TRUE,a.telefono,a.precio_especial,0,'fecha'`;
+      `,TRUE,a.telefono,a.precio_especial,0,'fecha',a.integrantes`;
     const join = arOrigen ? `LEFT JOIN ${src}.aranceles_precios ap ON ap.alumno_id=a.id AND ap.arancel_id=${parseInt(arOrigen.id)}` : '';
     const rAl = copiarAlumnos
       ? await client.query(`INSERT INTO ${dst}.alumnos (${cols}) SELECT ${sel} FROM ${src}.alumnos a ${join} WHERE a.activo=TRUE ORDER BY a.id`)
@@ -630,10 +631,10 @@ app.post('/api/alumnos', async (req,res) => {
       return res.json({ ok: false, error: `Versión demo limitada a ${DEMO_MAX_ALUMNOS} alumnos` });
     }
   }
-  const {nombre:nombreIn,apellidos:apIn,nombres:noIn,documento,curso,cuits,precio_normal,precio_bonificado,telefono,persona_id:personaIn}=req.body;
+  const {nombre:nombreIn,apellidos:apIn,nombres:noIn,documento,curso,cuits,precio_normal,precio_bonificado,telefono,persona_id:personaIn,precio_especial:espIn,integrantes:intIn}=req.body;
   const sp=(apIn!==undefined&&String(apIn).trim())?{apellidos:String(apIn).trim().toUpperCase(),nombres:String(noIn||'').trim().toUpperCase()}:splitNombre(nombreIn);
   const nombre=(apIn!==undefined&&String(apIn).trim())?componerNombre(sp.apellidos,sp.nombres):String(nombreIn||'');
-  const r=await q('INSERT INTO alumnos (nombre,apellidos,nombres,documento,curso,cuits,precio_normal,precio_bonificado,telefono,nombre_revisado) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id',[nombre.trim().toUpperCase(),sp.apellidos,sp.nombres,String(documento||'').replace(/\D/g,''),curso,cuits||'',precio_normal||0,precio_bonificado||0,telefono||'',apIn!==undefined]);
+  const r=await q('INSERT INTO alumnos (nombre,apellidos,nombres,documento,curso,cuits,precio_normal,precio_bonificado,telefono,nombre_revisado,precio_especial,integrantes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id',[nombre.trim().toUpperCase(),sp.apellidos,sp.nombres,String(documento||'').replace(/\D/g,''),curso,cuits||'',precio_normal||0,precio_bonificado||0,telefono||'',apIn!==undefined,!!espIn||curso==='FAMILIA',String(intIn||'').trim()]);
   await q('UPDATE alumnos SET persona_id=COALESCE($2,id) WHERE id=$1',[r[0].id, parseInt(personaIn)||null]);
   await generarCuotas(r[0].id);
   // Agregarlo también a la vigencia de precios más reciente, si existe — si no, un alumno
@@ -666,14 +667,14 @@ async function sincronizarVigenciaActual(alumnoId, pn, pb) {
 }
 
 app.put('/api/alumnos/:id', async (req,res) => {
-  const {nombre:nombreIn,apellidos:apIn,nombres:noIn,documento,curso,cuits,precio_normal,precio_bonificado,telefono}=req.body;
+  const {nombre:nombreIn,apellidos:apIn,nombres:noIn,documento,curso,cuits,precio_normal,precio_bonificado,telefono,precio_especial:espIn,integrantes:intIn}=req.body;
   const alumnoId=parseInt(req.params.id);
   const conIdentidad = apIn!==undefined && String(apIn).trim();
   const nombre = conIdentidad ? componerNombre(String(apIn).trim().toUpperCase(), String(noIn||'').trim().toUpperCase()) : String(nombreIn||'');
   const pb=parseFloat(precio_bonificado)||0;
   const pn=parseFloat(precio_normal)||0;
   const previo = await q1('SELECT precio_normal,precio_bonificado FROM alumnos WHERE id=$1',[alumnoId]);
-  await q('UPDATE alumnos SET nombre=$1,curso=$2,cuits=$3,precio_normal=$4,precio_bonificado=$5,telefono=$6 WHERE id=$7',[nombre.trim().toUpperCase(),curso,cuits||'',pn,pb,telefono||'',alumnoId]);
+  await q('UPDATE alumnos SET nombre=$1,curso=$2,cuits=$3,precio_normal=$4,precio_bonificado=$5,telefono=$6,precio_especial=COALESCE($8,precio_especial),integrantes=COALESCE($9,integrantes) WHERE id=$7',[nombre.trim().toUpperCase(),curso,cuits||'',pn,pb,telefono||'',alumnoId,(espIn===undefined?null:(!!espIn||curso==='FAMILIA')),(intIn===undefined?null:String(intIn||'').trim())]);
   if (conIdentidad) {
     const actual = await q1('SELECT nombre_original, nombre FROM alumnos WHERE id=$1',[alumnoId]);
     await q('UPDATE alumnos SET apellidos=$1,nombres=$2,documento=$3,nombre_revisado=TRUE WHERE id=$4',[String(apIn).trim().toUpperCase(),String(noIn||'').trim().toUpperCase(),String(documento||'').replace(/\D/g,''),alumnoId]);
